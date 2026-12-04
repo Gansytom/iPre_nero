@@ -1,6 +1,6 @@
 <mujoco model="nero_scene">
   <include file="nero.xml"/>
-  <!-- Cinta transportadora (solo escenografia): eje en x = -0.285 m, de y = -0.914 a -0.117 (medido en el montaje real): el cubo avanza en +y hacia el brazo.
+  <!-- Cinta transportadora (solo escenografia): eje en x = -0.335 m, de y = -0.400 a 0.397 (centrada frente a la base): el cubo avanza en +y hacia el brazo.
        La superficie de la banda queda a z = 0.064 m. -->
   <include file="cinta.xml"/>
 
@@ -26,7 +26,7 @@
     <!-- Cubo de 5 cm (size = semi-dimensiones). Parte en el extremo del sensor, apoyado
          sobre la banda (z = 0.064 + 0.025). gravcomp="1" anula su peso mientras viaja;
          mujoco_node le impone la velocidad constante y le devuelve la gravedad al agarrarlo. -->
-    <body name="cube" pos="-0.285 -0.885 0.089" gravcomp="1">
+    <body name="cube" pos="-0.335 -0.371 0.089" gravcomp="1">
       <freejoint name="cube_free"/>
       <geom name="cube_geom" type="box" size="0.025 0.025 0.025" rgba="0.2 0.2 0.8 1"
             mass="0.05" friction="1.5 0.01 0.001" condim="4"/>
