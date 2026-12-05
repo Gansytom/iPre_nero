@@ -14,9 +14,12 @@
 <!--
  Medidas totales exactas: Largo = 0.797m | Ancho = 0.090m | Alto = 0.064m 
 -->
-<!-- Ubicada frente al robot (eje en x = -0.22 m, de y = -1.05 a -0.25: termina a 25 cm de la base; el cubo avanza en +y), orientada a lo largo del eje Y del mundo.
+<!-- Montaje real (marco base_link, 2026-12-04): eje en x = -0.335 m (28 cm desde el borde del
+     bloque basal, x = -0.055). Centrada frente a la base: el cm 40 de la banda (desde el extremo
+     del sensor) queda en y = 0, asi que la banda va de y = -0.400 a 0.397.
+     El cubo avanza en +y hacia el brazo. Orientada a lo largo del eje Y del mundo.
      Angulos en radianes: nero.xml define <compiler angle="radian"/> para toda la escena. -->
-<body name="base_cinta" pos="-0.22 -0.65 0" euler="0 0 1.5708">
+<body name="base_cinta" pos="-0.335 -0.0015 0" euler="0 0 1.5708">
 <!--
  1. PATAS DE GOMA INFERIORES (elevan el chasis 1.0 cm desde Z=0) 
 -->

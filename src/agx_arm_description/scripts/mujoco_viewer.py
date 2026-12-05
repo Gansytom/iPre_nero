@@ -172,7 +172,8 @@ class MujocoBridge(Node):
                  sensor_rate: float = 20.0, sensor_noise: float = 0.0,
                  sensor_max: float = 4.0, cube_delay: float = 0.0,
                  cube_source: str = 'velocity', sensor_topic: str = 'distance',
-                 cube_track_tau: float = 0.1, sensor_timeout: float = 0.5):
+                 cube_track_tau: float = 0.1, sensor_timeout: float = 0.5,
+                 cube_coast_time: float = 0.0):
         super().__init__('mujoco_bridge')
 
         self.joint_speed = joint_speed  # rad/s (media, norma sobre los 7 joints)
@@ -292,7 +293,7 @@ class MujocoBridge(Node):
 
         self._setup_cube(cube_velocity, sensor_pose, sensor_rate, sensor_noise, sensor_max,
                          cube_delay, cube_source, sensor_topic, cube_track_tau,
-                         sensor_timeout)
+                         sensor_timeout, cube_coast_time)
 
         self.get_logger().info(
             f'Comandos: "{control_topic}" (directo), "{move_j_topic}", control/move_p, '
@@ -652,7 +653,7 @@ class MujocoBridge(Node):
     # ------------------------------------------------------------- cubo + sensor
     def _setup_cube(self, cube_velocity, sensor_pose, sensor_rate, sensor_noise, sensor_max,
                     cube_delay=0.0, cube_source='velocity', sensor_topic='distance',
-                    cube_track_tau=0.1, sensor_timeout=0.5):
+                    cube_track_tau=0.1, sensor_timeout=0.5, cube_coast_time=0.0):
         """Cubo opcional (body 'cube' + freejoint 'cube_free' en la escena).
 
         - Se mueve a velocidad constante hasta que el robot lo toca; desde ahi solo
@@ -665,7 +666,8 @@ class MujocoBridge(Node):
         - cube_source='sensor': no hay sensor simulado; el cubo sigue al sensor REAL
           (sensor_topic, sensor_pose obligatorio): centro = sensor + dir * (rango + a/2),
           suavizado con cube_track_tau. Lecturas fuera de [min_range, sensor_max] o sin
-          datos por mas de sensor_timeout s: el cubo se queda donde esta.
+          datos por mas de sensor_timeout s: el cubo sigue con su ultima velocidad durante
+          cube_coast_time s (como la prediccion de intercept_node) y luego se detiene.
         """
         self._cube_enabled = False
         try:
@@ -710,6 +712,8 @@ class MujocoBridge(Node):
             self._sensor_timeout = float(sensor_timeout)
             self._measured = None    # (rango en m, time.monotonic()) de la ultima lectura valida
             self._track_pos = None   # centro suavizado del cubo (mundo)
+            self._track_vel = np.zeros(3)   # velocidad suavizada (para seguir sin lecturas)
+            self._coast_time = float(cube_coast_time)
             self.create_subscription(Range, sensor_topic, self._on_real_range, 10)
             self.get_logger().info(
                 f'Cubo: sigue al sensor REAL en "{sensor_topic}" (sensor en {p.tolist()} '
@@ -763,12 +767,25 @@ class MujocoBridge(Node):
         dt = self.model.opt.timestep
         meas = self._measured
         vel = np.zeros(3)
-        if meas is not None and time.monotonic() - meas[1] <= self._sensor_timeout:
-            target = self._sensor_p + self._sensor_d * (meas[0] + self._cube_half)
+        age = time.monotonic() - meas[1] if meas is not None else None
+        if age is not None and age <= self._sensor_timeout:
+            # Lectura extrapolada con la velocidad estimada: entre lecturas (~7 Hz) el
+            # cubo no frena hacia la ultima medicion.
+            target = (self._sensor_p + self._sensor_d * (meas[0] + self._cube_half)
+                      + self._track_vel * age)
             alpha = 1.0 - np.exp(-dt / self._track_tau) if self._track_tau > 0 else 1.0
             new = self._track_pos + alpha * (target - self._track_pos)
             vel = (new - self._track_pos) / dt
             self._track_pos = new
+            beta = 1.0 - np.exp(-dt / 0.5)   # velocidad promediada en ~0.5 s
+            self._track_vel = self._track_vel + beta * (vel - self._track_vel)
+        elif age is not None and age <= self._sensor_timeout + self._coast_time:
+            # Sin lecturas validas (p. ej. mas alla de sensor_max): sigue a velocidad
+            # constante, igual que la prediccion de intercept_node.
+            vel = self._track_vel.copy()
+            self._track_pos = self._track_pos + vel * dt
+        else:
+            self._track_vel = np.zeros(3)
         self.data.qpos[q] = self._track_pos
         self.data.qpos[self._cube_qadr + 3:self._cube_qadr + 7] = [1.0, 0.0, 0.0, 0.0]
         self.data.qvel[self._cube_dadr:self._cube_dadr + 3] = vel
@@ -853,8 +870,11 @@ def main():
     parser.add_argument('--cube-track-tau', type=float, default=0.1,
                         help='Suavizado (s) de la posicion medida (--cube-source sensor)')
     parser.add_argument('--sensor-timeout', type=float, default=0.5,
-                        help='Sin lecturas por mas de esto (s) el cubo se detiene '
-                             '(--cube-source sensor)')
+                        help='Sin lecturas por mas de esto (s) el cubo deja de seguir al '
+                             'sensor (--cube-source sensor)')
+    parser.add_argument('--cube-coast-time', type=float, default=0.0,
+                        help='Despues de sensor-timeout, segundos que el cubo sigue con su '
+                             'ultima velocidad antes de detenerse (--cube-source sensor)')
     args = parser.parse_args()
 
     rclpy.init(args=sys.argv)
@@ -864,7 +884,7 @@ def main():
                           args.cube_velocity, args.sensor_pose, args.sensor_rate,
                           args.sensor_noise, args.sensor_max, args.cube_delay,
                           args.cube_source, args.sensor_topic, args.cube_track_tau,
-                          args.sensor_timeout)
+                          args.sensor_timeout, args.cube_coast_time)
 
     # rclpy.spin en un hilo aparte; el hilo principal corre el viewer + la fisica
     # (mujoco.viewer.launch_passive debe llamarse desde el hilo principal).

@@ -52,6 +52,12 @@ class InverseKinematicsNodeBodyJacobian(Node):
         self.delayed_result_timer = None
         self.init_pos_get = False
 
+        # parameters: a solution farther than this from the target is not published
+        self.declare_parameter('max_position_error', 0.005)   # m
+        self.declare_parameter('max_angle_error', 0.05)       # rad (~2.9 deg)
+        self.max_position_error = float(self.get_parameter('max_position_error').value)
+        self.max_angle_error = float(self.get_parameter('max_angle_error').value)
+
         # publishers
         self.publisher_state = self.create_publisher(Bool, 'inverse_kinematics_ready', latch_qos)
         self.publisher_result = self.create_publisher(JointState, 'ik/ik_result', latch_qos)
@@ -100,9 +106,13 @@ class InverseKinematicsNodeBodyJacobian(Node):
                     return
                 target = self.pending_target.copy()
                 self.pending_target = None
+            commands = None
             with self.mujoco_lock:
                 if self.model is not None and self.robot_data is not None:
-                    self.calculate_inverse_kinematics(target)
+                    commands = self.calculate_inverse_kinematics(target)
+            # Published outside the lock: feedback keeps updating current_q meanwhile
+            if commands:
+                self.publish_commands(commands)
 
     def obj_point_callback(self, msg):
         self.get_logger().info(f"Received object point: {msg.data}")
@@ -153,16 +163,16 @@ class InverseKinematicsNodeBodyJacobian(Node):
         self.get_logger().info(f"Calculating inverse kinematics for target position: {target_position}")
         if self.current_q is None:
             self.get_logger().error("Current joint positions are not available. Cannot perform inverse kinematics.")
-            return
+            return None
         if self.ee_site_ids is None or 'pinch_site' not in self.ee_site_ids:
             self.get_logger().error("End-effector site ID for 'pinch_site' is not available. Cannot perform inverse kinematics.")
-            return
+            return None
         if self.jacp is None or self.jacr is None:
             self.get_logger().error("Jacobian matrices are not initialized. Cannot perform inverse kinematics.")
-            return
+            return None
         if len(target_position) != 7:
             self.get_logger().error("Target position must be a 7-element array: [x, y, z, roll, pitch, yaw, gripper_position].")
-            return
+            return None
         # Get the target position and orientation
         target_pos = target_position[:3]
         target_R = self.rpy_to_rotation_matrix(target_position[3:6])
@@ -184,6 +194,7 @@ class InverseKinematicsNodeBodyJacobian(Node):
         max_step_joint = 0.1
 
         arm_joint_ranges = self.model.jnt_range[:arm_dof_count]
+        iterates = []   # joint positions after each step, published only if the IK succeeds
 
         for i in range(max_iter):
             self.robot_data.qpos[:] = q_copy
@@ -235,7 +246,7 @@ class InverseKinematicsNodeBodyJacobian(Node):
             #NaN verification
             if not np.all(np.isfinite(J)):
                 self.get_logger().error("Jacobian contains NaN or Inf values. IK result discarded.")
-                return
+                return None
 
             # Calculate the pseudo-inverse of the body Jacobian
             J_pseudo_inv = np.linalg.pinv(J_b)
@@ -252,46 +263,58 @@ class InverseKinematicsNodeBodyJacobian(Node):
                 arm_joint_ranges[:, 0],
                 arm_joint_ranges[:, 1],
             )
-            # self.get_logger().info(f"jacp {self.jacp}, jacr {self.jacr}, J {J}, J_b {J_b}, ")
             if not np.all(np.isfinite(q_copy)):
                 self.get_logger().error("IK produced a non-finite joint position; command was discarded.")
-                return
-            self.robot_data.qpos[:] = q_copy
-            mujoco.mj_forward(self.model, self.robot_data)
-            final_position_error = np.linalg.norm(
-                target_pos - self.robot_data.site_xpos[ee_id]
-            )
-            final_rotation = self.robot_data.site_xmat[ee_id].reshape(3, 3)
-            final_rotation_error = target_R @ final_rotation.T
-            final_angle_error = np.arccos(np.clip(
-                (np.trace(final_rotation_error) - 1.0) / 2.0,
-                -1.0,
-                1.0,
-            ))
-            #eliminar el converged
-            self.robot_data.qpos[:arm_dof_count] = self.current_q[:arm_dof_count]
-            mujoco.mj_forward(self.model, self.robot_data)
+                return None
+            iterates.append(q_copy[:7].copy())
 
-            #publish the result
-            gripper_position = np.clip(gripper_position, 0.0, 0.05)
-            command = np.concatenate((q_copy[:7], [gripper_position]))
-            if not np.all(np.isfinite(command)):
-                self.get_logger().error("IK result is invalid and will not be published.")
-                return
+        # Final error of the solution (the loop may have ended without converging)
+        self.robot_data.qpos[:] = q_copy
+        mujoco.mj_forward(self.model, self.robot_data)
+        final_position_error = np.linalg.norm(target_pos - self.robot_data.site_xpos[ee_id])
+        final_rotation_error = target_R @ self.robot_data.site_xmat[ee_id].reshape(3, 3).T
+        final_angle_error = np.arccos(np.clip(
+            (np.trace(final_rotation_error) - 1.0) / 2.0, -1.0, 1.0))
+        # Leave the model at the measured robot state
+        self.robot_data.qpos[:arm_dof_count] = self.current_q[:arm_dof_count]
+        mujoco.mj_forward(self.model, self.robot_data)
 
+        if (final_position_error > self.max_position_error
+                or final_angle_error > self.max_angle_error):
+            self.get_logger().error(
+                f"IK did not reach the target (position error {final_position_error * 1000:.1f} mm, "
+                f"orientation error {np.degrees(final_angle_error):.1f} deg; limits "
+                f"{self.max_position_error * 1000:.1f} mm / {np.degrees(self.max_angle_error):.1f} deg). "
+                f"Target unreachable from the current pose: nothing published, the arm does not move.")
+            return None
+        if not converged:
+            self.get_logger().warn(
+                f"IK stopped after {max_iter} iterations without the full tolerance, but within "
+                f"limits (position error {final_position_error * 1000:.1f} mm, orientation error "
+                f"{np.degrees(final_angle_error):.1f} deg). Publishing it.")
+
+        if not iterates:
+            # Already at the target: still publish it, nodes waiting for a result need one.
+            iterates.append(q_copy[:7].copy())
+        gripper_position = float(np.clip(gripper_position, 0.0, 0.05))
+        commands = [np.concatenate((q, [gripper_position])) for q in iterates]
+        if not all(np.all(np.isfinite(c)) for c in commands):
+            self.get_logger().error("IK result is invalid and will not be published.")
+            return None
+        return commands
+
+    def publish_commands(self, commands):
+        """Stream the Newton-Raphson iterates (one every 10 ms) so the arm follows the
+        same smooth path as before; only called once the solution was validated."""
+        for command in commands:
             result_msg = JointState()
             result_msg.name = ["joint1", "joint2", "joint3", "joint4", "joint5", "joint6", "joint7", "gripper"]
-            data = command.tolist()
-            result_msg.position = data
-            effort = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
-            result_msg.effort = effort
+            result_msg.position = command.tolist()
+            result_msg.effort = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
             self.publisher_result.publish(result_msg)
-            self.get_logger().info(f"Published inverse kinematics result: {result_msg.position}")
-            
-            self.robot_data.qpos[:arm_dof_count] = self.current_q[:arm_dof_count]
-            mujoco.mj_forward(self.model, self.robot_data)
-
             time.sleep(0.01)  # Small delay to ensure the message is sent before the next iteration
+        self.get_logger().info(
+            f"Published inverse kinematics result ({len(commands)} steps): {commands[-1].tolist()}")
 
 
 

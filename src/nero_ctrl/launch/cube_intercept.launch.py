@@ -74,7 +74,9 @@ def launch_setup(context, *args, **kwargs):
     mode = LaunchConfiguration('mode').perform(context)
     config = os.path.join(get_package_share_directory('nero_ctrl'), 'config', 'cube_intercept.yaml')
     with open(config) as f:
-        tracker = yaml.safe_load(f)['cube_tracker_node']['ros__parameters']
+        params = yaml.safe_load(f)
+    tracker = params['cube_tracker_node']['ros__parameters']
+    intercept = params['intercept_node']['ros__parameters']
 
     nodes = [
         Node(package='nero_ctrl', executable='main_node', name='main_node', output='screen'),
@@ -110,10 +112,13 @@ def launch_setup(context, *args, **kwargs):
     pose = list(tracker['sensor_position']) + list(tracker['sensor_direction'])
     viewer_args = f'--sensor-pose {" ".join(str(v) for v in pose)} '
     if real_sensor:
-        # The cube follows the Arduino readings; beyond max_valid_range = no cube.
+        # The cube follows the Arduino readings up to max_valid_range; past it (blind zone
+        # in front of the arm) it keeps its last speed for cube_timeout s, like the
+        # prediction intercept_node uses to reach the grasp point.
         viewer_args += (f'--cube-source sensor '
                         f'--sensor-topic {tracker["distance_topic"]} '
-                        f'--sensor-max {tracker["max_valid_range"]}')
+                        f'--sensor-max {tracker["max_valid_range"]} '
+                        f'--cube-coast-time {intercept["cube_timeout"]}')
     else:
         vy = LaunchConfiguration('cube_vy').perform(context)
         viewer_args += (f'--cube-velocity 0 {vy} 0 '

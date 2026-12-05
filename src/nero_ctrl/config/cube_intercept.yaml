@@ -7,15 +7,29 @@
 #   - intercept_node.ready_joints and grasp_rpy (must give a valid IK there)
 # In mode:=sim the simulated sensor of the MuJoCo bridge uses the same
 # sensor_position / sensor_direction (the launch file reads them from here).
+#
+# Layout of the real setup (2026-12-04), base_link frame:
+#   conveyor axis x = -0.335 (28 cm from the base block edge at x = -0.055)
+#   centered in front of the base: cm 40 of the belt (from the sensor end) at y = 0,
+#   so the belt goes from y = -0.400 (sensor end) to y = 0.397
+#   belt surface z = 0.064, cube 5 cm -> cube center z = 0.089
 
 cube_tracker_node:
   ros__parameters:
     distance_topic: distance
-    sensor_position: [-0.22, -1.08, 0.084]   # 3 cm before the start of the conveyor (y = -1.05), cube height
+    # 4.5 cm before the belt start (y = -0.400). Real sensor is 9 cm above the table; z is
+    # set to the cube center (0.089) because the tracker reports the cube at this height.
+    sensor_position: [-0.335, -0.445, 0.089]
     sensor_direction: [0.0, 1.0, 0.0]        # looking along the conveyor
-    cube_half_size: 0.02
+    cube_half_size: 0.025                    # 5 cm cube
     min_valid_range: 0.03
-    max_valid_range: 0.80                    # farther = nothing on the conveyor
+    # Blind zone: readings past 0.45 m are ignored (cube center past y = 0.03). The real
+    # sensor's cone sees the arm (elbow) from ~0.50 m on during the grasp (nearest arm
+    # point over the whole routine, cone up to +-45 deg): beyond that distance the echo
+    # can be the arm instead of the cube, which froze the estimate before the grasp.
+    # From here intercept_node predicts the cube at constant speed (see cube_timeout).
+    # Keep it below the nearest arm echo if the layout, ready_joints or region change.
+    max_valid_range: 0.45
     # The real Arduino publishes at ~7.4 Hz (the simulated sensor at 20 Hz): the window
     # must hold at least min_samples readings, or the cube is never reported.
     window: 1.0
@@ -26,17 +40,28 @@ intercept_node:
   ros__parameters:
     # Joint pose above the conveyor, gripper pointing down (IK seed for the grasp).
     # REAL ARM: check that moving here is safe in your workspace before running.
-    # Conveyor along +y, axis at x = -0.22 m, ending 25 cm from the base (y = -0.25).
-    ready_joints: [0.862, 0.557, 0.263, 1.285, -0.263, -0.433, 1.291]
-    grasp_rpy: [0.0, 1.5707963, 0.0]          # pitch 90 deg (down), yaw 0: fingers open along x
-    intercept_x_range: [-0.26, -0.18]
-    intercept_y_range: [-0.40, -0.27]         # last ~15 cm of the conveyor
+    # Conveyor along +y, axis at x = -0.335 m, belt from y = -0.400 to 0.397.
+    # IK of (-0.335, 0.20, 0.16) with grasp_rpy; >= 0.28 rad from every joint limit.
+    ready_joints: [0.018, 0.577, -0.878, 1.443, 0.64, 0.661, 1.264]
+    # pitch 90 deg (down), yaw 180 deg: fingers open along x like yaw 0 (same grasp), but
+    # yaw 0 pins joint5/joint6 at their limits over most of this belt position.
+    grasp_rpy: [0.0, 1.5707963, 3.1415927]
+    intercept_x_range: [-0.365, -0.305]       # belt center +-3 cm
+    # IK reaches pregrasp (z 0.16) + grasp + lift from ready_joints with >= 0.06 rad of
+    # joint-limit margin for y in [0.11, 0.29] over the whole x range. Near y = 0 (right in
+    # front of the base) the wrist hits its limits. Downstream half also leaves ~48 cm of
+    # belt for the tracker + approach_time before the region.
+    intercept_y_range: [0.11, 0.29]
     pregrasp_z: 0.16
     grasp_z_offset: -0.004
     lift_z: 0.16
     gripper_open: 0.10        # total width (m)
-    gripper_closed: 0.0
-    grasp_min_width: 0.015
+    # Close to 0.045 (cube is 0.05): enough to hold it without squeezing at full stroke.
+    # On the real gripper the squeeze is capped by can_module gripper_force (1.0 N).
+    gripper_closed: 0.045
+    # Missed grasp = the fingers reach gripper_closed (0.045); holding the cube they stop
+    # at ~0.05. Must stay between both, so keep it in step if gripper_closed changes.
+    grasp_min_width: 0.047
     approach_time: 5.0        # s from planning until the gripper waits at grasp height
     descend_time: 2.0
     time_margin: 0.5
@@ -46,5 +71,7 @@ intercept_node:
     joint_tolerance: 0.02
     settle_time: 0.3
     move_timeout: 20.0
-    cube_timeout: 3.0
+    # s of prediction without sensor data. Must cover the blind zone: from y = 0.03 to the
+    # far end of the region (0.29) at the slowest belt speed (0.05 m/s -> 5.2 s).
+    cube_timeout: 7.0
     max_attempts: 3
