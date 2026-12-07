@@ -38,7 +38,7 @@ setup(
 			'ik_node = nero_ctrl.IK_node:main',
 			'calibration_node = nero_ctrl.calibration_module:main',
 			'cube_tracker_node = nero_ctrl.cube_tracker_node:main',
-			'intercept_node = nero_ctrl.intercept_node:main',
+			'intercept_node = nero_ctrl.intercept_node:main','intercept_node_pyramid = nero_ctrl.intercept_node_pyramid:main',
 			'ultrasonic_sensor_node = nero_ctrl.ultrasonic_sensor_node:main',
 			'velocity_estimate_node = nero_ctrl.velocity_estimate_node:main',
 		],

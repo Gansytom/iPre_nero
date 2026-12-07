@@ -684,6 +684,12 @@ class MujocoBridge(Node):
         self.data.qpos[self._cube_qadr:self._cube_qadr + 7] = \
             self.model.qpos0[self._cube_qadr:self._cube_qadr + 7]
         self.data.qvel[self._cube_dadr:self._cube_dadr + 6] = 0.0
+        # Amortiguacion y friccion del cubo: que no siga deslizandose al soltarlo
+        self.model.dof_damping[self._cube_dadr:self._cube_dadr + 6] = 1.0
+        _cube_bid = self.model.body('cube').id
+        for _g in range(self.model.ngeom):
+            if self.model.geom_bodyid[_g] == _cube_bid:
+                self.model.geom_friction[_g] = [1.5, 0.02, 0.002]
         mujoco.mj_forward(self.model, self.data)
         self._cube_vel = np.asarray(cube_velocity, dtype=float)
         if cube_source == 'sensor' and sensor_pose is None:
@@ -749,8 +755,20 @@ class MujocoBridge(Node):
             self._track_real_sensor()
             return
         moving = self.data.time >= self._cube_delay
-        self.data.qvel[self._cube_dadr:self._cube_dadr + 3] = self._cube_vel if moving else 0.0
-        self.data.qvel[self._cube_dadr + 3:self._cube_dadr + 6] = 0.0
+        a = self._cube_dadr
+        on_belt = False
+        if moving:
+            # Solo empujamos al cubo mientras esta sobre la cinta
+            q = self.model.joint('cube_free').qposadr[0]
+            cx, cy, cz = self.data.qpos[q:q + 3]
+            on_belt = (abs(cx - (-0.335)) < 0.06
+                       and -0.40 <= cy <= 0.40
+                       and cz < 0.12)
+        if on_belt:
+            self.data.qvel[a:a + 3] = self._cube_vel
+            self.data.qvel[a + 3:a + 6] = 0.0
+        elif not moving:
+            self.data.qvel[a:a + 6] = 0.0
 
     def _on_real_range(self, msg):
         r = float(msg.range)
