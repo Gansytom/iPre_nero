@@ -41,6 +41,7 @@ setup(
 			'intercept_node = nero_ctrl.intercept_node:main',
 			'ultrasonic_sensor_node = nero_ctrl.ultrasonic_sensor_node:main',
 			'velocity_estimate_node = nero_ctrl.velocity_estimate_node:main',
+            'avoid_node = nero_ctrl.avoid_node:main',
 		],
 	},
 )

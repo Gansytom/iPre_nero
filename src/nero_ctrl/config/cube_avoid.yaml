@@ -1,0 +1,84 @@
+# Cube avoidance routine (nero_ctrl) -- used by launch/cube_avoid.launch.py
+#
+# The arm moves once to `wait_point` and holds it forever.  The ONLY thing that
+# deviates the arm is the CBF: when the cube enters the safety ball (radius d_safe)
+# the commanded pose is pushed upward; when the cube passes the arm returns to
+# wait_point automatically.  No intercept planning, no descend timing, no attempts
+# loop -- just hold + CBF.
+#
+# Key parameters to adjust when the layout changes:
+#   wait_point          -- fixed Cartesian hold location, m (base_link frame)
+#   d_safe / cbf_gain   -- safety ball radius and deflection strength
+#   cbf_up_bias         -- how much the escape is biased toward +z (up)
+#
+# Layout of the real setup (2026-12-04), base_link frame:
+#   conveyor axis x = -0.335 (28 cm from the base block edge at x = -0.055)
+#   belt from y = -0.400 (sensor end) to y = 0.397; belt surface z = 0.064
+#   cube 5 cm -> cube centre z = 0.089, cube top z = 0.114
+
+cube_tracker_node:
+  ros__parameters:
+    distance_topic: distance
+    # 4.5 cm before the belt start (y = -0.400). Real sensor is 9 cm above the table;
+    # z is set to the cube centre (0.089) because the tracker reports the cube there.
+    sensor_position: [-0.335, -0.445, 0.089]
+    sensor_direction: [0.0, 1.0, 0.0]        # looking along the conveyor (+y)
+    cube_half_size: 0.025                    # 5 cm cube
+    min_valid_range: 0.03
+    # Blind zone: readings past 0.45 m are ignored (cube centre past y = 0.03). The
+    # real sensor cone sees the arm past this distance; the tracker predicts at constant
+    # speed for up to cube_timeout seconds.
+    max_valid_range: 0.45
+    window: 1.0
+    min_samples: 5
+    max_jump: 0.08
+
+avoid_node:
+  ros__parameters:
+    # ---- Fixed hold location ------------------------------------------------
+    # The arm moves here on startup and stays here permanently.  The only deviation
+    # is the CBF when the cube is within d_safe.  Tune x/y to the cube's path and
+    # z to the height where you want the gripper to sit (cube centre ~0.089, old
+    # arrival height 0.085, top of cube 0.114).
+    wait_point: [-0.335, 0.20, 0.090]
+
+    # Orientation: pitch 90° (gripper pointing straight down), yaw 180°.
+    grasp_rpy: [0.0, 1.5707963, 3.1415927]
+
+    # Gripper stays closed the whole run (never grasps).
+    gripper_closed: 0.0
+
+    # ready_joints: used only as the IK warm-start seed on startup and as the
+    # emergency home if something goes badly wrong.  NOT the wait position.
+    ready_joints: [0.018, 0.577, -0.878, 1.443, 0.64, 0.661, 1.264]
+
+    # ---- Motion / arrival thresholds ----------------------------------------
+    joint_tolerance: 0.02   # rad, "arrived" criterion
+    settle_time: 0.3        # s, wait this long at goal before declaring arrived
+    move_timeout: 20.0      # s, give up moving and re-send if arm takes too long
+
+    # ---- Cube tracker -------------------------------------------------------
+    # Time the cube prediction is trusted after the last sensor reading (covers
+    # the blind zone in front of the arm).
+    cube_timeout: 7.0
+
+    # ---- CBF parameters -----------------------------------------------------
+    # Repulsive ball of radius d_safe centred on the cube.  When wait_point falls
+    # inside the ball the target is pushed outward.
+    d_safe: 0.12
+    # cbf_gain:  0 = disabled (arm crashes); 1 = full (target on ball surface).
+    cbf_gain: 1.0
+    # cbf_reactivate: start continuous re-sends when cube is within d_safe * this.
+    cbf_reactivate: 2.0
+    # cbf_up_bias: blend escape direction with world +z to lift arm upward rather
+    # than pushing it sideways into a singularity.
+    #   0 = pure radial; 1-2 = strong upward preference (recommended).
+    cbf_up_bias: 1.0
+
+    # ---- Singularity recovery -----------------------------------------------
+    # If no ik/ik_result arrives within ik_timeout seconds, the IK likely failed
+    # on an unreachable target.  The node lifts z by ik_lift_step and retries,
+    # up to ik_lift_max total lift.  Set ik_timeout = 0 to disable.
+    ik_timeout: 1.5
+    ik_lift_step: 0.02
+    ik_lift_max: 0.12
