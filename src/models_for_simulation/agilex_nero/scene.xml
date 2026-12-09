@@ -31,6 +31,31 @@
       <geom name="cube_geom" type="box" size="0.025 0.025 0.025" rgba="0.2 0.2 0.8 1"
             mass="0.05" friction="1.5 0.01 0.001" condim="4"/>
     </body>
+    <body name="cube2" pos="1.2 -0.60 0.025" gravcomp="1">
+      <freejoint name="cube2_free"/>
+      <geom name="cube2_geom" type="box" size="0.025 0.025 0.025" rgba="0.2 0.2 0.8 1"
+            mass="0.05" friction="1.5 0.01 0.001" condim="4"/>
+    </body>
+    <body name="cube3" pos="1.2 -0.40 0.025" gravcomp="1">
+      <freejoint name="cube3_free"/>
+      <geom name="cube3_geom" type="box" size="0.025 0.025 0.025" rgba="0.2 0.2 0.8 1"
+            mass="0.05" friction="1.5 0.01 0.001" condim="4"/>
+    </body>
+    <body name="cube4" pos="1.2 -0.20 0.025" gravcomp="1">
+      <freejoint name="cube4_free"/>
+      <geom name="cube4_geom" type="box" size="0.025 0.025 0.025" rgba="0.2 0.2 0.8 1"
+            mass="0.05" friction="1.5 0.01 0.001" condim="4"/>
+    </body>
+    <body name="cube5" pos="1.2 0.00 0.025" gravcomp="1">
+      <freejoint name="cube5_free"/>
+      <geom name="cube5_geom" type="box" size="0.025 0.025 0.025" rgba="0.2 0.2 0.8 1"
+            mass="0.05" friction="1.5 0.01 0.001" condim="4"/>
+    </body>
+    <body name="cube6" pos="1.2 0.20 0.025" gravcomp="1">
+      <freejoint name="cube6_free"/>
+      <geom name="cube6_geom" type="box" size="0.025 0.025 0.025" rgba="0.2 0.2 0.8 1"
+            mass="0.05" friction="1.5 0.01 0.001" condim="4"/>
+    </body>
   </worldbody>
 
   <!-- El cubo no colisiona con el piso ni con la cinta (sin friccion que lo frene),

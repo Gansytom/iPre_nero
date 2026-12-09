@@ -4,7 +4,7 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, DurabilityPolicy
 from sensor_msgs.msg import JointState
-from std_msgs.msg import Float64, Float64MultiArray
+from std_msgs.msg import Empty, Float64, Float64MultiArray
 
 """Intercepts cubes moving on the conveyor and stacks them into a pyramid
 (real arm or MuJoCo bridge).
@@ -138,6 +138,8 @@ class InterceptNode(Node):
         self.joint_goal_pub = self.create_publisher(JointState, 'joint_goal', 10)
         self.target_pub = self.create_publisher(Float64MultiArray, 'input_obj_position', 10)
         self.gripper_pub = self.create_publisher(Float64, 'gripper_command', 10)
+        # Solo simulacion: avisa al bridge de MuJoCo para que ponga el siguiente cubo
+        self.next_cube_pub = self.create_publisher(Empty, '/sim/next_cube', 10)
 
         self.create_subscription(JointState, 'feedback/joint_states', self.feedback_callback, 10)
         self.create_subscription(JointState, 'ik/ik_result', self.ik_result_callback, latch_qos)
@@ -450,6 +452,7 @@ class InterceptNode(Node):
                 self.send_joint_goal(self.ready_joints)
                 self.set_state('DONE')
             else:
+                self.next_cube_pub.publish(Empty())
                 self.send_joint_goal(self.ready_joints)
                 self.set_state('MOVE_READY')
 

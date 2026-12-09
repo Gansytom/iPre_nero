@@ -50,6 +50,7 @@ import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import JointState, Range
 from std_msgs.msg import Float64MultiArray
+from std_msgs.msg import Empty
 from geometry_msgs.msg import PoseStamped, PoseArray
 
 ARM_JOINTS = [f'joint{i}' for i in range(1, 8)]
@@ -678,17 +679,33 @@ class MujocoBridge(Node):
             return
         self._cube_qadr = int(joint.qposadr[0])
         self._cube_dadr = int(joint.dofadr[0])
+        # Cubos extra (cube2..cube6): aparcados y congelados hasta 'sim/next_cube'
+        self._cubes = [(self._cube_geom, self._cube_qadr, self._cube_dadr)]
+        for _k in range(2, 20):
+            try:
+                _g2 = self.model.geom(f'cube{_k}_geom').id
+                _j2 = self.model.joint(f'cube{_k}_free')
+            except KeyError:
+                break
+            self._cubes.append((_g2, int(_j2.qposadr[0]), int(_j2.dofadr[0])))
+        self._cube_active = 0
+        self._cube_t0 = 0.0
         # The 'home' keyframe (nero.xml) lists only the arm joints; depending on the
         # MuJoCo version the missing cube_free values come out as zeros (cube at the
         # origin, inside the base) instead of qpos0. Restore the pose from the XML.
         self.data.qpos[self._cube_qadr:self._cube_qadr + 7] = \
             self.model.qpos0[self._cube_qadr:self._cube_qadr + 7]
         self.data.qvel[self._cube_dadr:self._cube_dadr + 6] = 0.0
-        # Amortiguacion y friccion del cubo: que no siga deslizandose al soltarlo
-        self.model.dof_damping[self._cube_dadr:self._cube_dadr + 6] = 1.0
-        _cube_bid = self.model.body('cube').id
+        # Amortiguacion y friccion de los cubos: que no sigan deslizandose al soltarlos
+        self._cube_start = self.model.qpos0[self._cube_qadr:self._cube_qadr + 7].copy()
+        _cube_bodies = set()
+        for (_g, _q, _d) in self._cubes:
+            self.model.dof_damping[_d:_d + 6] = 1.0
+            self.data.qpos[_q:_q + 7] = self.model.qpos0[_q:_q + 7]
+            self.data.qvel[_d:_d + 6] = 0.0
+            _cube_bodies.add(int(self.model.geom_bodyid[_g]))
         for _g in range(self.model.ngeom):
-            if self.model.geom_bodyid[_g] == _cube_bid:
+            if int(self.model.geom_bodyid[_g]) in _cube_bodies:
                 self.model.geom_friction[_g] = [1.5, 0.02, 0.002]
         mujoco.mj_forward(self.model, self.data)
         self._cube_vel = np.asarray(cube_velocity, dtype=float)
@@ -704,6 +721,7 @@ class MujocoBridge(Node):
                               if self.model.body_rootid[i] == root}
         self._cube_enabled = True
         self._cube_pub = self.create_publisher(Float64MultiArray, 'sim/cube_state', 10)
+        self.create_subscription(Empty, 'sim/next_cube', self._on_next_cube, 10)
         self.create_timer(0.02, self._publish_cube_state)
         if sensor_pose is not None:
             p = np.asarray(sensor_pose[:3], dtype=float)
@@ -742,7 +760,13 @@ class MujocoBridge(Node):
 
     def _update_cube(self):
         """Llamar con _data_lock tomado, antes de mj_step."""
-        if not self._cube_enabled or self._cube_released:
+        if not self._cube_enabled:
+            return
+        for _k in range(self._cube_active + 1, len(self._cubes)):
+            _, _q, _d = self._cubes[_k]
+            self.data.qpos[_q:_q + 7] = self.model.qpos0[_q:_q + 7]
+            self.data.qvel[_d:_d + 6] = 0.0
+        if self._cube_released:
             return
         for c in self.data.contact[:self.data.ncon]:
             if self._cube_geom in (c.geom1, c.geom2):
@@ -754,12 +778,12 @@ class MujocoBridge(Node):
         if self._cube_source == 'sensor':
             self._track_real_sensor()
             return
-        moving = self.data.time >= self._cube_delay
+        moving = self.data.time >= self._cube_t0 + self._cube_delay
         a = self._cube_dadr
         on_belt = False
         if moving:
             # Solo empujamos al cubo mientras esta sobre la cinta
-            q = self.model.joint('cube_free').qposadr[0]
+            q = self._cube_qadr
             cx, cy, cz = self.data.qpos[q:q + 3]
             on_belt = (abs(cx - (-0.335)) < 0.06
                        and -0.40 <= cy <= 0.40
@@ -769,6 +793,22 @@ class MujocoBridge(Node):
             self.data.qvel[a + 3:a + 6] = 0.0
         elif not moving:
             self.data.qvel[a:a + 6] = 0.0
+
+    def _on_next_cube(self, msg):
+        """El brazo termino de colocar un cubo: aparece el siguiente en la cinta."""
+        with self._data_lock:
+            if self._cube_active + 1 >= len(self._cubes):
+                self.get_logger().info('No quedan cubos por activar.')
+                return
+            self._cube_active += 1
+            self._cube_geom, self._cube_qadr, self._cube_dadr = self._cubes[self._cube_active]
+            q, d = self._cube_qadr, self._cube_dadr
+            self.data.qpos[q:q + 7] = self._cube_start
+            self.data.qvel[d:d + 6] = 0.0
+            self._cube_released = False
+            self._cube_t0 = self.data.time
+        self.get_logger().info(
+            f'Nuevo cubo en la cinta ({self._cube_active + 1}/{len(self._cubes)}).')
 
     def _on_real_range(self, msg):
         r = float(msg.range)

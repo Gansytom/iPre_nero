@@ -76,8 +76,8 @@ intercept_node_pyramid:
     cube_timeout: 7.0
     max_attempts: 3
     # --- pyramid ---
-    pyramid_layers: [1]        # cubos por fila, de abajo hacia arriba
-    pyramid_center: [-0.23, 0.22]    # x, y (base_link). PUNTO DE PARTIDA, hay que validarlo
+    pyramid_layers: [3,2,1]        # cubos por fila, de abajo hacia arriba
+    pyramid_center: [-0.21, 0.255]    # x, y (base_link). PUNTO DE PARTIDA, hay que validarlo
     cube_size: 0.05                  # cubo de 5 cm
     block_gap: 0.01
     use_pick_height_as_base: false   # la pirámide NO va a la altura de la cinta
