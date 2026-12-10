@@ -74,7 +74,19 @@ def launch_setup(context, *args, **kwargs):
     mode = LaunchConfiguration('mode').perform(context)
     config = os.path.join(get_package_share_directory('nero_ctrl'), 'config', 'cube_intercept_pyramid.yaml')
     with open(config) as f:
-        tracker = yaml.safe_load(f)['cube_tracker_node']['ros__parameters']
+        params = yaml.safe_load(f)
+    tracker = params['cube_tracker_node']['ros__parameters']
+    intercept = params['intercept_node_pyramid']['ros__parameters']
+
+    # fixed_speed:=X overrides the YAML: X > 0 = known belt speed (no estimation),
+    # 0 = estimate it from the sensor. Empty = use the YAML value.
+    tracker_overrides = {}
+    fixed = LaunchConfiguration('fixed_speed').perform(context)
+    if fixed:
+        tracker_overrides['fixed_speed'] = float(fixed)
+    speed = tracker_overrides.get('fixed_speed', tracker.get('fixed_speed', 0.0))
+    print(f'[cube_intercept_pyramid] cube speed: '
+          + (f'FIXED {speed} m/s (no estimation)' if speed > 0 else 'estimated from the sensor'))
 
     nodes = [
         Node(package='nero_ctrl', executable='main_node', name='main_node', output='screen'),
@@ -83,7 +95,7 @@ def launch_setup(context, *args, **kwargs):
         Node(package='nero_ctrl', executable='ik_node', name='inverse_kinematics_node',
              output='screen'),
         Node(package='nero_ctrl', executable='cube_tracker_node', name='cube_tracker_node',
-             output='screen', parameters=[config]),
+             output='screen', parameters=[config, tracker_overrides]),
         Node(package='nero_ctrl', executable='intercept_node_pyramid', name='intercept_node_pyramid',
              output='screen', parameters=[config]),
     ]
@@ -113,7 +125,8 @@ def launch_setup(context, *args, **kwargs):
         # The cube follows the Arduino readings; beyond max_valid_range = no cube.
         viewer_args += (f'--cube-source sensor '
                         f'--sensor-topic {tracker["distance_topic"]} '
-                        f'--sensor-max {tracker["max_valid_range"]}')
+                        f'--sensor-max {tracker["max_valid_range"]} '
+                        f'--cube-coast-time {intercept["cube_timeout"]}')
     else:
         vy = LaunchConfiguration('cube_vy').perform(context)
         viewer_args += (f'--cube-velocity 0 {vy} 0 '
@@ -159,5 +172,8 @@ def generate_launch_description():
                               description='Simulated sensor noise, m (mode:=sim)'),
         DeclareLaunchArgument('rviz', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('start_delay', default_value='2.0'),
+        DeclareLaunchArgument('fixed_speed', default_value='',
+                              description='Belt speed m/s (> 0 = no estimation, 0 = estimate). '
+                                          'Empty: value in cube_intercept_pyramid.yaml'),
         OpaqueFunction(function=launch_setup),
     ])

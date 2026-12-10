@@ -19,22 +19,44 @@ cube_tracker_node:
     distance_topic: distance
     # 4.5 cm before the belt start (y = -0.400). Real sensor is 9 cm above the table; z is
     # set to the cube center (0.089) because the tracker reports the cube at this height.
-    sensor_position: [-0.335, -0.445, 0.089]
+    sensor_position: [-0.335, -0.450, 0.089]
     sensor_direction: [0.0, 1.0, 0.0]        # looking along the conveyor
     cube_half_size: 0.025                    # 5 cm cube
-    min_valid_range: 0.03
+    # Readings closer than this are ignored: that is where the hand places the cube
+    # (hand echoes and the cube still being released gave wrong, often negative, speeds
+    # and made the real arm close late). Speed is measured between 0.10 and 0.30 m.
+    min_valid_range: 0.10
     # Blind zone: readings past 0.45 m are ignored (cube center past y = 0.03). The real
     # sensor's cone sees the arm (elbow) from ~0.50 m on during the grasp (nearest arm
     # point over the whole routine, cone up to +-45 deg): beyond that distance the echo
     # can be the arm instead of the cube, which froze the estimate before the grasp.
     # From here intercept_node predicts the cube at constant speed (see cube_timeout).
     # Keep it below the nearest arm echo if the layout, ready_joints or region change.
-    max_valid_range: 0.45
+    # Measurement zone: speed is estimated only up to this range; beyond it the
+    # tracker ignores the readings and intercept_node predicts with the last (frozen)
+    # speed. Keep it BELOW the fixed echo seen with an empty belt (~0.34 m from the old
+    # sensor position: arm elbow / belt structure). Check: empty belt, arm at ready,
+    # `ros2 topic echo /distance --field range`.
+    max_valid_range: 0.30
+    # > 0: belt speed is known (m/s): the sensor only gives the position. 0 = estimate.
+    # Bag prueba_piramide2 (real belt, 10 passes): measured speed 0.065-0.090 m/s, median
+    # 0.070. The spread comes from the short measurement zone, not from the belt: the
+    # misses were the passes estimated at 0.077 / 0.079 / 0.063. A 10% speed error is
+    # ~0.35 s = 2.4 cm at the grasp point, the whole gripper margin. Fixed speed removes it.
+    # Re-measure if the belt speed setting changes (0 = estimate from the sensor).
+    fixed_speed: 0.070
     # The real Arduino publishes at ~7.4 Hz (the simulated sensor at 20 Hz): the window
     # must hold at least min_samples readings, or the cube is never reported.
-    window: 1.0
+    # Covers the whole measurement zone (0.10-0.30 m = 20 cm, ~3 s at 0.07 m/s): the
+    # frozen speed used in the blind zone is fitted over the full clean stretch.
+    window: 3.0
     min_samples: 5
     max_jump: 0.08
+    # Bad readings of the real sensor are dropped instead of restarting the window.
+    # The cube is lost after lost_timeout s without valid readings; 3 consecutive
+    # consistent readings far from the window = cube somewhere else (restart).
+    lost_timeout: 0.6
+    outlier_reset_count: 3
 
 intercept_node_pyramid:
   ros__parameters:
@@ -58,22 +80,52 @@ intercept_node_pyramid:
     gripper_open: 0.10        # total width (m)
     # Close to 0.045 (cube is 0.05): enough to hold it without squeezing at full stroke.
     # On the real gripper the squeeze is capped by can_module gripper_force (1.0 N).
-    gripper_closed: 0.045
+    # Bag prueba_piramide3: holding a cube the real gripper read 0.046-0.048 and a
+    # closed-empty gripper ~0.045, so narrow cubes / corner grasps were taken as misses
+    # (they reopened). Closing further (the squeeze is capped by can_module
+    # gripper_force) separates both cases: empty -> ~0.035, holding -> >= ~0.044.
+    gripper_closed: 0.035
     # Missed grasp = the fingers reach gripper_closed (0.045); holding the cube they stop
     # at ~0.05. Must stay between both, so keep it in step if gripper_closed changes.
-    grasp_min_width: 0.047
+    # Between gripper_closed (0.035, empty) and the narrowest cube held (~0.044).
+    grasp_min_width: 0.040
+    # Wider than this after close_wait = the gripper never closed (seen once at 0.099).
+    grasp_max_width: 0.07
+    gripper_resend_period: 0.2
+    # Shift the place pose by the measured cube offset in the gripper (pyramid alignment)
+    compensate_grasp_offset: true
+    max_grasp_offset: 0.025
     approach_time: 5.0        # s from planning until the gripper waits at grasp height
     descend_time: 2.0
     time_margin: 0.5
-    close_lead_time: 0.15
+    # s before the predicted arrival to start closing. The REAL gripper closes slower
+    # than the simulated one: in the real run the misses closed ~0.4 s late. Raise it if
+    # the fingers still close as the cube is leaving; lower it if they hit it in front.
+    # Bag prueba_piramide3: at the close command the cube was 3.6 +- 0.9 cm BEFORE the
+    # gripper centre (lead 0.35 s), so cubes were grasped by their leading edge. Lowered;
+    # each grasp now logs the close_lead_time that would have centred the cube: set this
+    # to the average of those values.
+    close_lead_time: 0.25
     close_wait: 1.5
     min_speed: 0.01          # m/s; below this the cube counts as static (sensor noise)
+    # Plan only after the speed estimate has been steady for speed_settle_time s (all
+    # estimates moving and within speed_tolerance). Avoids planning with the first,
+    # too-slow estimates right after the cube starts. Real sensor is noisier: raise the
+    # tolerance if it never plans.
+    # Real ultrasonic (~7 Hz, +-1 cm): speed estimates scatter ~+-0.01 m/s, so the
+    # spread over speed_settle_time is ~0.02. Too small = it never plans.
+    # speed_settle_time: 0 disables the check. The log shows min/max/spread while waiting.
+    speed_settle_time: 0.6
+    speed_tolerance: 0.04
     joint_tolerance: 0.02
     settle_time: 0.3
     move_timeout: 20.0
     # s of prediction without sensor data. Must cover the blind zone: from y = 0.03 to the
     # far end of the region (0.29) at the slowest belt speed (0.05 m/s -> 5.2 s).
-    cube_timeout: 7.0
+    # Blind zone is now longer (range 0.30 -> cube at y = -0.125; grasp up to y = 0.29):
+    # 0.415 m at 0.05 m/s = 8.3 s.
+    cube_timeout: 10.0
+    max_wait_arrival: 12.0
     max_attempts: 3
     # --- pyramid ---
     pyramid_layers: [3,2,1]        # cubos por fila, de abajo hacia arriba
