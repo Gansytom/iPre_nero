@@ -99,7 +99,12 @@ intercept_node_pyramid:
     # Shift the place pose by the measured cube offset in the gripper (pyramid alignment)
     compensate_grasp_offset: true
     max_grasp_offset: 0.025
-    approach_time: 5.0        # s from planning until the gripper waits at grasp height
+    # s from planning until the gripper waits at grasp height. Bag piramide_cal_variousV
+    # (2026-12-10): the real arm took 2.1 s from the plan to waiting at grasp height.
+    # With 5.0 no intercept was ever reachable at 10 V (0.11-0.13 m/s, the cube is
+    # visible only ~2.5-3 s) and at 8-9 V the farthest point (y = 0.28) was chosen,
+    # ~30 cm of blind-zone prediction. 3.0 keeps ~0.9 s of margin.
+    approach_time: 3.0
     descend_time: 2.0
     time_margin: 0.5
     # s before the predicted arrival to start closing. The REAL gripper closes slower
@@ -109,12 +114,17 @@ intercept_node_pyramid:
     # gripper centre (lead 0.35 s), so cubes were grasped by their leading edge. Lowered;
     # each grasp now logs the close_lead_time that would have centred the cube: set this
     # to the average of those values.
-    close_lead_time: 0.25
+    # 2026-12-10, bag piramide_cal_variousV: cubes came out centred at 6-7 V with
+    # 0.25 s + close_early_distance 1 cm (= ~0.39 s at 0.07 m/s) but late at 8 V: a fixed
+    # DISTANCE lead shrinks in time as the belt speeds up. Now all in time, the same lead
+    # at any voltage. (The real gripper touches the cube ~0.19 s after the command.)
+    close_lead_time: 0.38
     # TEMPORARY fix (2026-12-10): close an extra fixed distance earlier, on top of
     # close_lead_time (converted to time with the current speed: 1 cm = ~0.13 s at
     # 0.075 m/s). Cubes were still taken by their back edge. Remove (0.0) once
     # close_lead_time / sensor_position are calibrated with the multi-voltage rosbags.
-    close_early_distance: 0.01
+    # Off by default; for a quick test use the launch argument close_early_distance:=0.01
+    close_early_distance: 0.0
     close_wait: 1.5
     min_speed: 0.01          # m/s; below this the cube counts as static (sensor noise)
     # Plan only after the speed estimate has been steady for speed_settle_time s (all
@@ -140,7 +150,7 @@ intercept_node_pyramid:
     pyramid_layers: [3,2,1]        # cubos por fila, de abajo hacia arriba
     pyramid_center: [-0.21, 0.255]    # x, y (base_link). PUNTO DE PARTIDA, hay que validarlo
     cube_size: 0.05                  # cubo de 5 cm
-    block_gap: 0.01
+    block_gap: 0.015
     use_pick_height_as_base: false   # la pirámide NO va a la altura de la cinta
     pyramid_base_z: 0.025            # centro del cubo sobre la mesa (mesa en z = 0)
     place_hover: 0.07
