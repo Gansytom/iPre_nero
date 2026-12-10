@@ -88,6 +88,14 @@ def launch_setup(context, *args, **kwargs):
     print(f'[cube_intercept_pyramid] cube speed: '
           + (f'FIXED {speed} m/s (no estimation)' if speed > 0 else 'estimated from the sensor'))
 
+    # close_early_distance:=X (m) closes the gripper X metres earlier on top of
+    # close_lead_time; only when the argument is given (the YAML keeps it at 0).
+    intercept_overrides = {}
+    early = LaunchConfiguration('close_early_distance').perform(context)
+    if early:
+        intercept_overrides['close_early_distance'] = float(early)
+        print(f'[cube_intercept_pyramid] close_early_distance: {float(early)} m')
+
     nodes = [
         Node(package='nero_ctrl', executable='main_node', name='main_node', output='screen'),
         Node(package='nero_ctrl', executable='can_module', name='can_module', output='screen',
@@ -97,7 +105,7 @@ def launch_setup(context, *args, **kwargs):
         Node(package='nero_ctrl', executable='cube_tracker_node', name='cube_tracker_node',
              output='screen', parameters=[config, tracker_overrides]),
         Node(package='nero_ctrl', executable='intercept_node_pyramid', name='intercept_node_pyramid',
-             output='screen', parameters=[config]),
+             output='screen', parameters=[config, intercept_overrides]),
     ]
 
     if mode == 'real':
@@ -114,7 +122,27 @@ def launch_setup(context, *args, **kwargs):
                 'speed_percent': LaunchConfiguration('speed_percent').perform(context),
             }.items(),
         )
-        return [backend, real_sensor_node(context, tracker), *nodes]
+        extra = []
+        if LaunchConfiguration('viz').perform(context) == 'true':
+            # MuJoCo viewer in MIRROR mode: the simulated arm copies the real joints and
+            # the cube follows the tracker estimate (/cube_state), i.e. what the robot
+            # "believes". It sends nothing to the robot and publishes no feedback.
+            pose = list(tracker['sensor_position']) + list(tracker['sensor_direction'])
+            extra.append(IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(os.path.join(
+                    get_package_share_directory('agx_arm_description'), 'launch',
+                    'display_mujoco.launch.py')),
+                launch_arguments={
+                    'scene': 'scene.xml',
+                    'model_dir': find_model_dir(),
+                    'viewer_args': (f'--mirror-topic /feedback/joint_states '
+                                    f'--cube-source sensor --sensor-topic /distance '
+                                    f'--sensor-pose {" ".join(str(v) for v in pose)} '
+                                    f'--sensor-max {tracker["max_valid_range"]} '
+                                    f'--cube-coast-time {intercept["cube_timeout"]}'),
+                }.items(),
+            ))
+        return [backend, real_sensor_node(context, tracker), *nodes, *extra]
 
     # mode == 'sim': the bridge simulates the cube and, with sensor:=sim, the ultrasonic
     # sensor too, placed where cube_tracker_node expects it (same YAML).
@@ -171,7 +199,13 @@ def generate_launch_description():
         DeclareLaunchArgument('sensor_noise', default_value='0.003',
                               description='Simulated sensor noise, m (mode:=sim)'),
         DeclareLaunchArgument('rviz', default_value='false', choices=['true', 'false']),
+        DeclareLaunchArgument('viz', default_value='false', choices=['true', 'false'],
+                              description='mode:=real only: MuJoCo viewer mirroring the real '
+                                          'arm and the ESTIMATED cube (no commands)'),
         DeclareLaunchArgument('start_delay', default_value='2.0'),
+        DeclareLaunchArgument('close_early_distance', default_value='',
+                              description='Close the gripper this many m earlier (on top of '
+                                          'close_lead_time). Empty: YAML value (0 = off)'),
         DeclareLaunchArgument('fixed_speed', default_value='',
                               description='Belt speed m/s (> 0 = no estimation, 0 = estimate). '
                                           'Empty: value in cube_intercept_pyramid.yaml'),

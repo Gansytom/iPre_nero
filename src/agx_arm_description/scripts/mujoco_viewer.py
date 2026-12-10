@@ -174,7 +174,8 @@ class MujocoBridge(Node):
                  sensor_max: float = 4.0, cube_delay: float = 0.0,
                  cube_source: str = 'velocity', sensor_topic: str = 'distance',
                  cube_track_tau: float = 0.1, sensor_timeout: float = 0.5,
-                 cube_coast_time: float = 0.0, free_gravity: bool = False):
+                 cube_coast_time: float = 0.0, free_gravity: bool = False,
+                 mirror_topic: str = ''):
         super().__init__('mujoco_bridge')
 
         self.joint_speed = joint_speed  # rad/s (media, norma sobre los 7 joints)
@@ -277,20 +278,34 @@ class MujocoBridge(Node):
         self._jgoal = None   # objetivo articular de move_j (seguidor con limite de velocidad)
         self._data_lock = threading.Lock()
 
-        self.control_sub = self.create_subscription(
-            JointState, control_topic, self._on_control_msg, 10)
-        self.move_j_sub = self.create_subscription(
-            JointState, move_j_topic, self._on_move_j, 10)
-        self.move_p_sub = self.create_subscription(
-            PoseStamped, 'control/move_p', self._on_move_p, 10)
-        self.move_l_sub = self.create_subscription(
-            PoseStamped, 'control/move_l', self._on_move_l, 10)
-        self.move_c_sub = self.create_subscription(
-            PoseArray, 'control/move_c', self._on_move_c, 10)
+        self._mirror = bool(mirror_topic)
+        if self._mirror:
+            # MIRROR mode (visualisation of the REAL arm): no commands, no feedback, no
+            # physics for the arm. The arm copies the real joints; the cube follows the
+            # tracker estimate (--cube-source sensor). Nothing here talks to the robot.
+            self._mirror_q = None
+            self._mirror_width = None
+            self._mirror_attached = False
+            self._pinch = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, 'pinch_site')
+            self.create_subscription(JointState, mirror_topic, self._on_mirror, 10)
+            self.get_logger().info(
+                f'MIRROR mode: arm copied from "{mirror_topic}" (real robot); no commands '
+                'are accepted and no feedback is published.')
+        else:
+            self.control_sub = self.create_subscription(
+                JointState, control_topic, self._on_control_msg, 10)
+            self.move_j_sub = self.create_subscription(
+                JointState, move_j_topic, self._on_move_j, 10)
+            self.move_p_sub = self.create_subscription(
+                PoseStamped, 'control/move_p', self._on_move_p, 10)
+            self.move_l_sub = self.create_subscription(
+                PoseStamped, 'control/move_l', self._on_move_l, 10)
+            self.move_c_sub = self.create_subscription(
+                PoseArray, 'control/move_c', self._on_move_c, 10)
 
-        self.feedback_pub = self.create_publisher(JointState, feedback_topic, 10)
-        self.tcp_pub = self.create_publisher(PoseStamped, 'feedback/tcp_pose', 10)
-        self.create_timer(1.0 / rate_hz, self._publish_feedback)
+            self.feedback_pub = self.create_publisher(JointState, feedback_topic, 10)
+            self.tcp_pub = self.create_publisher(PoseStamped, 'feedback/tcp_pose', 10)
+            self.create_timer(1.0 / rate_hz, self._publish_feedback)
 
         self._setup_cube(cube_velocity, sensor_pose, sensor_rate, sensor_noise, sensor_max,
                          cube_delay, cube_source, sensor_topic, cube_track_tau,
@@ -938,8 +953,54 @@ class MujocoBridge(Node):
         names = [self.model.body(b).name for b, _ in self._gravity_bodies]
         self.get_logger().info(f'Gravedad para objetos libres: {names}')
 
+    def _on_mirror(self, msg):
+        pos = dict(zip(msg.name, msg.position))
+        if all(n in pos for n in ARM_JOINTS):
+            with self._data_lock:
+                self._mirror_q = np.array([pos[n] for n in ARM_JOINTS])
+                if 'gripper' in pos:
+                    self._mirror_width = float(pos['gripper'])
+
+    def _mirror_step(self):
+        """Kinematic only (mj_forward, no dynamics): arm = real joints, gripper = real
+        width, cube = tracker estimate. When the real gripper closes on the cube the cube
+        follows the gripper; when it opens again the cube stays where it was released."""
+        if self._mirror_q is not None:
+            self.data.qpos[self._arm_qadr] = self._mirror_q
+            self.data.ctrl[self._arm_aid] = self._mirror_q
+        g = self._joint_info.get('gripper_joint1')
+        g2 = self._joint_info.get('gripper_joint2')
+        if self._mirror_width is not None and g is not None:
+            half = min(max(self._mirror_width / 2.0, 0.0), self._gripper_max or 0.05)
+            self.data.qpos[g['qpos_adr']] = half
+            if g2 is not None:
+                self.data.qpos[g2['qpos_adr']] = -half
+        self.data.qvel[:] = 0.0
+        cube_ok = getattr(self, '_cube_enabled', False)
+        if cube_ok:
+            q = slice(self._cube_qadr, self._cube_qadr + 3)
+            pinch = self.data.site_xpos[self._pinch]
+            size = 2.0 * self._cube_half
+            w = self._mirror_width
+            if not self._mirror_attached:
+                if (w is not None and w < size + 0.008
+                        and np.linalg.norm(self.data.qpos[q] - pinch) < 0.05):
+                    self._mirror_attached = True
+                    self._cube_released = True   # stop following the sensor
+            elif w is not None and w > size + 0.015:
+                self._mirror_attached = False    # released: it stays where it is
+            if self._mirror_attached:
+                self.data.qpos[q] = pinch
+            else:
+                self._update_cube()
+        self.data.time += self.model.opt.timestep
+        mujoco.mj_forward(self.model, self.data)
+
     def step(self):
         with self._data_lock:
+            if self._mirror:
+                self._mirror_step()
+                return
             self._advance_trajectory()
             self._update_cube()
             for b, f in self._gravity_bodies:
@@ -958,6 +1019,10 @@ def main():
                         help='Velocidad articular media de move_j/p/l/c (rad/s)')
     parser.add_argument('--lin-speed', type=float, default=0.1,
                         help='Velocidad lineal media de move_l/c (m/s)')
+    parser.add_argument('--mirror-topic', default='',
+                        help='Mirror mode: show the REAL arm (copied from this JointState '
+                             'topic, e.g. /feedback/joint_states) and the estimated cube; '
+                             'accepts no commands and publishes no feedback')
     parser.add_argument('--free-gravity', action='store_true',
                         help='Aplica la gravedad a los cuerpos libres (cubos), aunque el '
                              'mundo no tenga gravedad (lanzamiento)')
@@ -1008,7 +1073,8 @@ def main():
                           args.cube_velocity, args.sensor_pose, args.sensor_rate,
                           args.sensor_noise, args.sensor_max, args.cube_delay,
                           args.cube_source, args.sensor_topic, args.cube_track_tau,
-                          args.sensor_timeout, args.cube_coast_time, args.free_gravity)
+                          args.sensor_timeout, args.cube_coast_time, args.free_gravity,
+                          args.mirror_topic)
 
     # rclpy.spin en un hilo aparte; el hilo principal corre el viewer + la fisica
     # (mujoco.viewer.launch_passive debe llamarse desde el hilo principal).
