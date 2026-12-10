@@ -1,20 +1,28 @@
 # Cube avoidance routine (nero_ctrl) -- used by launch/cube_avoid.launch.py
 #
-# The arm moves once to `wait_point` and holds it forever.  The ONLY thing that
-# deviates the arm is the CBF: when the cube enters the safety ball (radius d_safe)
-# the commanded pose is pushed upward; when the cube passes the arm returns to
-# wait_point automatically.  No intercept planning, no descend timing, no attempts
-# loop -- just hold + CBF.
+# avoid_node only generates the nominal motion: Cartesian waypoints along the
+# straight line A<->B (sweeping for `sweep_time`, one A->B pass takes `leg_time`).
+# It never modifies the path for the cube.  The keep-out sphere around the cube is
+# advertised on /cbf_obstacle and enforced by the CBF inside ik_node, which filters
+# the joint commands it streams to the arm so the TCP cannot enter that sphere.
 #
 # Key parameters to adjust when the layout changes:
-#   wait_point          -- fixed Cartesian hold location, m (base_link frame)
-#   d_safe / cbf_gain   -- safety ball radius and deflection strength
-#   cbf_up_bias         -- how much the escape is biased toward +z (up)
+#   point_a / point_b   -- sweep endpoints, m (base_link frame)
+#   leg_time / sweep_time -- sweep speed and total duration
+#   d_safe / cbf_gain   -- keep-out sphere radius and discrete barrier rate
 #
 # Layout of the real setup (2026-12-04), base_link frame:
 #   conveyor axis x = -0.335 (28 cm from the base block edge at x = -0.055)
 #   belt from y = -0.400 (sensor end) to y = 0.397; belt surface z = 0.064
 #   cube 5 cm -> cube centre z = 0.089, cube top z = 0.114
+#
+# Sim only: scene.xml carries FIVE 5 cm cubes queued OUTSIDE the conveyor, in a line
+#   along the belt axis, the closest one at the conveyor entrance, all advancing in +y.
+#   The MuJoCo bridge publishes their states on '/sim/cubes_state' (6 floats each) and
+#   avoid_node advertises ONE keep-out sphere per cube on '/cbf_obstacle' (8 floats
+#   each).  ik_node enforces ALL spheres simultaneously (multi-obstacle CBF), and the
+#   bridge draws one keep-out sphere per cube.  The launch file wires the
+#   'cubes_state_topic' parameter automatically in mode:=sim, sensor:=sim.
 
 cube_tracker_node:
   ros__parameters:
@@ -35,12 +43,19 @@ cube_tracker_node:
 
 avoid_node:
   ros__parameters:
-    # ---- Fixed hold location ------------------------------------------------
-    # The arm moves here on startup and stays here permanently.  The only deviation
-    # is the CBF when the cube is within d_safe.  Tune x/y to the cube's path and
-    # z to the height where you want the gripper to sit (cube centre ~0.089, old
-    # arrival height 0.085, top of cube 0.114).
-    wait_point: [-0.335, 0.20, 0.090]
+    # ---- Sweep path ---------------------------------------------------------
+    # The arm moves from point_a to point_b and back, repeatedly.  Both endpoints
+    # are at the cube's conveyor height (~0.090 m) and were validated reachable
+    # with healthy joint margins.  Tune x/y/z to your working area.
+    point_a: [-0.335, -0.33, 0.090]
+    point_b: [-0.335, 0.27, 0.090]
+    # Seconds for one A->B pass (B->A takes the same time).
+    leg_time: 6.0
+    # Total sweep duration.  After this the arm holds its current point.
+    sweep_time: 30.0
+    # Seconds between nominal targets published to the IK pipeline (20 Hz).
+    # The CBF is applied to every one of these targets.
+    control_period: 0.05
 
     # Orientation: pitch 90° (gripper pointing straight down), yaw 180°.
     grasp_rpy: [0.0, 1.5707963, 3.1415927]
@@ -62,18 +77,17 @@ avoid_node:
     # the blind zone in front of the arm).
     cube_timeout: 7.0
 
-    # ---- CBF parameters -----------------------------------------------------
-    # Repulsive ball of radius d_safe centred on the cube.  When wait_point falls
-    # inside the ball the target is pushed outward.
-    d_safe: 0.12
-    # cbf_gain:  0 = disabled (arm crashes); 1 = full (target on ball surface).
+    # ---- CBF keep-out ball --------------------------------------------------
+    # This node does NOT alter the commanded path: it only advertises the cube's
+    # keep-out ball on /cbf_obstacle, and ik_node's CBF keeps the TCP outside it.
+    # Radius of the keep-out sphere centred on the predicted cube.
+    # Set to twice the cube side (cube side = 5 cm -> 10 cm).
+    d_safe: 0.10
+    # cbf_gain: discrete barrier rate gamma forwarded to ik_node, in [0, 1].
+    #   0    = filter disabled (the arm is allowed to hit the cube);
+    #   1    = h_next >= 0, the TCP may just reach the sphere surface;
+    #   < 1  = h_next >= (1-gamma) h, keeps a shrinking positive clearance.
     cbf_gain: 1.0
-    # cbf_reactivate: start continuous re-sends when cube is within d_safe * this.
-    cbf_reactivate: 2.0
-    # cbf_up_bias: blend escape direction with world +z to lift arm upward rather
-    # than pushing it sideways into a singularity.
-    #   0 = pure radial; 1-2 = strong upward preference (recommended).
-    cbf_up_bias: 1.0
 
     # ---- Singularity recovery -----------------------------------------------
     # If no ik/ik_result arrives within ik_timeout seconds, the IK likely failed
@@ -82,3 +96,26 @@ avoid_node:
     ik_timeout: 1.5
     ik_lift_step: 0.02
     ik_lift_max: 0.12
+
+# CBF safety filter inside ik_node.  It receives the keep-out sphere on
+# /cbf_obstacle and filters every joint command it streams: starting from the
+# previous command, the step toward the IK goal is projected only when needed so
+# the signed distance h = ||p_tcp - p_centre|| - (radius + margin) satisfies the
+# discrete control barrier function  h_next >= (1 - gamma) h_now.  The set {h >= 0}
+# is therefore invariant for the commanded motion, without touching the IK solve.
+inverse_kinematics_node:
+  ros__parameters:
+    cbf_enabled: true
+    cbf_expand_margin: 0.0      # extra clearance added to the advertised radius (m)
+    cbf_timeout: 0.5            # s to keep using the last keep-out ball
+    # z_bias shifts the barrier centre down and grows the effective radius by the
+    # same amount.  Keep it 0 so the enforced radius equals the advertised d_safe.
+    cbf_z_bias: 0.0
+    # Joint step per control tick toward the IK goal.  The bridge follower moves at
+    # ~lead/0.1 s, so a larger lead lets it reach its joint_speed cap (faster arm).
+    max_step_joint: 0.30
+    max_step_cbf: 0.30
+    # Actual move_j follower speed in sim (rad/s); used for CBF arrival-time lookahead.
+    joint_speed: 2.5
+    # Known-good IK seed used only to pick the reachable branch (not commanded).
+    ready_joints: [0.018, 0.577, -0.878, 1.443, 0.64, 0.661, 1.264]

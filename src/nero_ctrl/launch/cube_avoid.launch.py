@@ -1,13 +1,15 @@
 """
 nero_ctrl — cube_avoid.launch.py
 ================================
-The arm moves once to `wait_point` (a fixed Cartesian location on the cube's
-conveyor path) and holds it indefinitely.  The ONLY deviation is the CBF: when the
-cube enters the repulsive ball (radius d_safe) the IK target is pushed upward; when
-the cube passes the arm returns to wait_point automatically.
+The arm sweeps back and forth between `point_a` and `point_b` for `sweep_time`
+seconds (one A->B pass takes `leg_time`), then holds its current point.
+avoid_node only emits the nominal TCP waypoints and advertises the cube's
+keep-out ball on /cbf_obstacle.  ik_node solves the IK and its CBF filters the
+streamed joint commands so the TCP never enters that ball.
 
   /distance -> cube_tracker_node -> /cube_state -> avoid_node
   avoid_node -> input_obj_position -> main_node -> ik_node -> can_module -> control/move_j
+  avoid_node -> /cbf_obstacle -> ik_node (CBF filters streamed joint commands)
   avoid_node -> gripper_command -> can_module -> control/joint_states
 
   mode:=real  agx_arm_ctrl over CAN + ultrasonic_sensor_node (Arduino)
@@ -16,7 +18,8 @@ the cube passes the arm returns to wait_point automatically.
               MuJoCo arm + REAL Arduino sensor: simulated cube follows real readings.
 
 Parameters: config/cube_avoid.yaml
-  Key knobs: wait_point, d_safe, cbf_gain, cbf_up_bias
+  Key knobs: point_a, point_b, leg_time, sweep_time, control_period,
+             d_safe, cbf_gain (keep-out ball advertised to ik_node's CBF)
 
 Examples:
   ros2 launch nero_ctrl cube_avoid.launch.py mode:=sim
@@ -78,16 +81,28 @@ def launch_setup(context, *args, **kwargs):
     tracker = params['cube_tracker_node']['ros__parameters']
     avoid   = params['avoid_node']['ros__parameters']
 
+    # In sim the bridge publishes the true cube state on '/sim/cube_state'. Feed that
+    # to avoid_node so the CBF keep-out ball tracks the real cube instead of the noisy
+    # ultrasonic estimate.  Real mode keeps the '/cube_state' estimator default.
+    avoid_params = [config]
+    if mode == 'sim':
+        sim_avoid = {'cube_state_topic': '/sim/cube_state'}
+        # Multi-cube ground truth only for the fully simulated run; with the real
+        # Arduino (sensor:=real) keep the single-cube sensor path instead.
+        if LaunchConfiguration('sensor').perform(context) != 'real':
+            sim_avoid['cubes_state_topic'] = '/sim/cubes_state'
+        avoid_params.append(sim_avoid)
+
     nodes = [
         Node(package='nero_ctrl', executable='main_node', name='main_node', output='screen'),
         Node(package='nero_ctrl', executable='can_module', name='can_module', output='screen',
              parameters=[{'send_initial_pose': False, 'forward_ik_gripper': False}]),
         Node(package='nero_ctrl', executable='ik_node', name='inverse_kinematics_node',
-             output='screen'),
+             output='screen', parameters=[config]),
         Node(package='nero_ctrl', executable='cube_tracker_node', name='cube_tracker_node',
              output='screen', parameters=[config]),
         Node(package='nero_ctrl', executable='avoid_node', name='avoid_node',
-             output='screen', parameters=[config]),
+             output='screen', parameters=avoid_params),
     ]
 
     if mode == 'real':
@@ -164,7 +179,7 @@ def generate_launch_description():
                               description='Seconds the cube waits before moving (mode:=sim)'),
         DeclareLaunchArgument('sensor_noise', default_value='0.003',
                               description='Simulated sensor noise, m (mode:=sim)'),
-        DeclareLaunchArgument('joint_speed', default_value='0.8',
+        DeclareLaunchArgument('joint_speed', default_value='2.5',
                               description='move_j follower speed, rad/s (mode:=sim)'),
         DeclareLaunchArgument('rviz', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('start_delay', default_value='2.0'),
