@@ -1,0 +1,59 @@
+# Throw routine (nero_ctrl/throw_node) -- used by launch/throw.launch.py
+# All positions in base_link (metres): the base at the origin, z = 0 = table,
+# -x towards the conveyor, the conveyor axis at x = -0.335.
+#
+# Values validated in MuJoCo (offline, same model): the cube lands ~2 cm from the
+# target centre. The target bin of scene_throw.xml must be at target_position (x, y).
+
+throw_node:
+  ros__parameters:
+    # ---- pick: cube resting on the belt, grasped from above with the fingers ACROSS
+    # the throw direction (the same way they open at the release).
+    cube_position: [-0.335, 0.20, 0.089]     # cube centre (belt surface 0.064 + 0.025)
+    pregrasp_z: 0.16
+    grasp_z_offset: -0.004
+    gripper_open: 0.10
+    gripper_closed: 0.035                    # empty ~0.035, holding a cube >= ~0.044
+    grasp_min_width: 0.040
+    grasp_max_width: 0.07
+    close_wait: 1.5
+
+    # ---- throw
+    # cube CENTRE height when it lands (bin floor 0.004 + half cube 0.025)
+    target_position: [-0.90, 0.20, 0.03]
+    # Release point and elevation of the release velocity. The hand points along the
+    # throw (palm behind the cube) and the release speed comes from ballistics.
+    # Chosen with the lowest joint speeds in a grid search (~4.3 rad/s peak, 1.7 m/s):
+    # a farther target needs more speed (faster joints).
+    release_position: [-0.45, 0.30, 0.25]
+    release_angle_deg: 30.0
+    joint_accel: 40.0      # rad/s^2, speed-up of the fastest joint
+    # Braking after the release. GENTLE (default): the hand starts braking right at the
+    # release with brake_decel m/s^2 (1.2 g) and it fades linearly to zero in
+    # 2 v / brake_decel (~0.3 s). It must start at once: gravity slows the cube by
+    # g sin(theta) ~ 4.9 m/s^2 along the throw, and a brake that starts at zero (or a
+    # coast) lets the hand outrun the cube and a finger hits it. Tested offline: 12 OK,
+    # 8 and 6 m/s^2 -> the finger touched the cube again.
+    brake_decel: 12.0
+    # Only with brake_decel: 0 -> hard quintic braking (3.3 g peak, 0.10 s).
+    brake_accel: 100.0
+    coast: 0.0             # s at release speed before braking (keep 0 with gentle braking)
+    # Closed-loop release: the gripper opens when the landing point predicted from the
+    # MEASURED hand state (release_lead s ahead) reaches target + aim_bias along the throw.
+    # speed_scale > 1 so that point is always reached; aim_bias: the cube leaves a little
+    # slower than the hand and ~2 cm off its centre: 0.0 landed ~4 cm short (offline
+    # test), 0.04 landed +2.2 cm long on average (5 ROS sim runs, all 2.7-3.2 cm off).
+    speed_scale: 1.03
+    release_lead: 0.02
+    aim_bias: 0.02
+    release_window: 0.15
+    # Simulation: inverse-dynamics feed-forward so MuJoCo's soft position servos follow
+    # the fast throw (the wrist servos lag ~0.1 s without it). Not for the real arm.
+    feedforward: true
+    stream_rate: 200.0
+    ik_seeds: 60
+
+    joint_tolerance: 0.02
+    settle_time: 0.3
+    move_timeout: 20.0
+    observe_time: 3.0

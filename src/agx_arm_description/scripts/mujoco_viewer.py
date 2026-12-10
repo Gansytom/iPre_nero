@@ -174,7 +174,7 @@ class MujocoBridge(Node):
                  sensor_max: float = 4.0, cube_delay: float = 0.0,
                  cube_source: str = 'velocity', sensor_topic: str = 'distance',
                  cube_track_tau: float = 0.1, sensor_timeout: float = 0.5,
-                 cube_coast_time: float = 0.0):
+                 cube_coast_time: float = 0.0, free_gravity: bool = False):
         super().__init__('mujoco_bridge')
 
         self.joint_speed = joint_speed  # rad/s (media, norma sobre los 7 joints)
@@ -295,6 +295,7 @@ class MujocoBridge(Node):
         self._setup_cube(cube_velocity, sensor_pose, sensor_rate, sensor_noise, sensor_max,
                          cube_delay, cube_source, sensor_topic, cube_track_tau,
                          sensor_timeout, cube_coast_time)
+        self._setup_free_gravity(free_gravity)
 
         self.get_logger().info(
             f'Comandos: "{control_topic}" (directo), "{move_j_topic}", control/move_p, '
@@ -915,10 +916,34 @@ class MujocoBridge(Node):
         msg.range = float(dist)
         self._range_pub.publish(msg)
 
+    def _setup_free_gravity(self, enabled):
+        """--free-gravity: the world gravity is cancelled (the arm compensates its own
+        weight), but free objects (bodies with a freejoint, e.g. a thrown cube) must
+        fall: apply m*g to them as an external force every step."""
+        self._gravity_bodies = []
+        if not enabled:
+            return
+        g = np.array([0.0, 0.0, -9.81])
+        for j in range(self.model.njnt):
+            if self.model.jnt_type[j] == mujoco.mjtJoint.mjJNT_FREE:
+                b = int(self.model.jnt_bodyid[j])
+                # the subtree mass (the body and anything welded to it)
+                self._gravity_bodies.append((b, self.model.body_subtreemass[b] * g))
+                # _setup_cube damps the cube (1 N s/m) so it stops sliding on the belt;
+                # on a 50 g cube that is a 0.05 s time constant: a thrown cube would
+                # brake in the air and fall at 0.5 m/s (terminal speed m g / c). A free
+                # object in flight must have no damping.
+                d = int(self.model.jnt_dofadr[j])
+                self.model.dof_damping[d:d + 6] = 0.0
+        names = [self.model.body(b).name for b, _ in self._gravity_bodies]
+        self.get_logger().info(f'Gravedad para objetos libres: {names}')
+
     def step(self):
         with self._data_lock:
             self._advance_trajectory()
             self._update_cube()
+            for b, f in self._gravity_bodies:
+                self.data.xfrc_applied[b, :3] = f
             mujoco.mj_step(self.model, self.data)
 
 
@@ -933,6 +958,9 @@ def main():
                         help='Velocidad articular media de move_j/p/l/c (rad/s)')
     parser.add_argument('--lin-speed', type=float, default=0.1,
                         help='Velocidad lineal media de move_l/c (m/s)')
+    parser.add_argument('--free-gravity', action='store_true',
+                        help='Aplica la gravedad a los cuerpos libres (cubos), aunque el '
+                             'mundo no tenga gravedad (lanzamiento)')
     parser.add_argument('--no-gravcomp', action='store_true',
                         help='Desactiva la compensacion de gravedad del brazo simulado')
     env_off = os.environ.get('NERO_FLANGE_OFFSET', '').split()
@@ -980,7 +1008,7 @@ def main():
                           args.cube_velocity, args.sensor_pose, args.sensor_rate,
                           args.sensor_noise, args.sensor_max, args.cube_delay,
                           args.cube_source, args.sensor_topic, args.cube_track_tau,
-                          args.sensor_timeout, args.cube_coast_time)
+                          args.sensor_timeout, args.cube_coast_time, args.free_gravity)
 
     # rclpy.spin en un hilo aparte; el hilo principal corre el viewer + la fisica
     # (mujoco.viewer.launch_passive debe llamarse desde el hilo principal).
