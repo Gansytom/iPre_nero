@@ -93,12 +93,20 @@ def launch_setup(context, *args, **kwargs):
             sim_avoid['cubes_state_topic'] = '/sim/cubes_state'
         avoid_params.append(sim_avoid)
 
+    # ik_node's CBF predicts where the cube will be when the arm arrives using the arm
+    # speed. In sim that is the bridge's move_j follower (joint_speed); the real arm
+    # moves at whatever speed_percent gives: set real_joint_speed to that.
+    ik_params = [config]
+    if mode == 'real':
+        ik_params.append({'joint_speed': float(
+            LaunchConfiguration('real_joint_speed').perform(context))})
+
     nodes = [
         Node(package='nero_ctrl', executable='main_node', name='main_node', output='screen'),
         Node(package='nero_ctrl', executable='can_module', name='can_module', output='screen',
              parameters=[{'send_initial_pose': False, 'forward_ik_gripper': False}]),
         Node(package='nero_ctrl', executable='ik_node', name='inverse_kinematics_node',
-             output='screen', parameters=[config]),
+             output='screen', parameters=ik_params),
         Node(package='nero_ctrl', executable='cube_tracker_node', name='cube_tracker_node',
              output='screen', parameters=[config]),
         Node(package='nero_ctrl', executable='avoid_node', name='avoid_node',
@@ -165,9 +173,12 @@ def generate_launch_description():
         DeclareLaunchArgument('can_port', default_value='can0'),
         DeclareLaunchArgument('speed_percent', default_value='10',
                               description='Real arm speed (%). Start slow.'),
+        DeclareLaunchArgument('real_joint_speed', default_value='0.5',
+                              description='Real arm joint speed (rad/s) at speed_percent, '
+                                          'for the CBF arrival-time prediction (mode:=real)'),
         DeclareLaunchArgument('usb_port', default_value='/dev/ttyACM0',
                               description='Arduino serial port (mode:=real or sensor:=real)'),
-        DeclareLaunchArgument('baud_rate', default_value='9600',
+        DeclareLaunchArgument('baud_rate', default_value='115200',
                               description='Must match Serial.begin() in the sketch'),
         # sim
         DeclareLaunchArgument('sensor', default_value='sim', choices=['sim', 'real'],
