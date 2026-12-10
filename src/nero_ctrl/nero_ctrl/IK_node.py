@@ -67,6 +67,12 @@ class InverseKinematicsNodeBodyJacobian(Node):
         self.declare_parameter('cbf_timeout', 0.5)            # s, obstacle freshness
         self.declare_parameter('cbf_max_gamma', 0.20)         # cap on effective gamma
         self.declare_parameter('cbf_z_bias', 0.03)           # m, z-bias for head-on symmetry
+        # Floor for the TCP (pinch_site, the fingertips): extra CBF half-space
+        # z_tcp >= cbf_floor_z, so the arm dodges up/sideways instead of diving next to
+        # the belt (real runs went down to z = 0.057, below the belt top 0.064).
+        # Negative = off.
+        self.declare_parameter('cbf_floor_z', -1.0)
+        self.declare_parameter('cbf_floor_gamma', 0.3)
         self.declare_parameter('max_step_joint', 0.05)        # rad, nominal joint step
         self.declare_parameter('max_step_cbf', 0.12)         # rad, CBF joint step limit
         self.declare_parameter('joint_speed', 0.8)           # rad/s, for arrival-time estimate
@@ -79,6 +85,8 @@ class InverseKinematicsNodeBodyJacobian(Node):
         self.cbf_timeout = float(self.get_parameter('cbf_timeout').value)
         self.cbf_max_gamma = float(self.get_parameter('cbf_max_gamma').value)
         self.cbf_z_bias = float(self.get_parameter('cbf_z_bias').value)
+        self.cbf_floor_z = float(self.get_parameter('cbf_floor_z').value)
+        self.cbf_floor_gamma = float(self.get_parameter('cbf_floor_gamma').value)
         self.cbf_lookahead = float(self.get_parameter('cbf_lookahead').value)
         self.max_step_joint = float(self.get_parameter('max_step_joint').value)
         self.max_step_cbf = float(self.get_parameter('max_step_cbf').value)
@@ -210,6 +218,14 @@ class InverseKinematicsNodeBodyJacobian(Node):
                 if nearest is None or dist_meas < nearest['dist']:
                     nearest = term
 
+        if self.cbf_enabled and self.cbf_floor_z >= 0.0:
+            # floor: h = z_tcp - floor >= 0  ->  J_z . dq >= -gamma * h
+            g = J_lin[2].copy()
+            h_floor = float(p_tcp[2]) - self.cbf_floor_z
+            terms.append({'g': g, 'gg': float(np.sum(g * g)),
+                          'rhs': -self.cbf_floor_gamma * h_floor})
+
+        if terms:
             # Sequential projection onto all constraints (min-norm, along g).
             for _ in range(12):
                 worst = 0.0

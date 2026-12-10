@@ -74,6 +74,11 @@ class AvoidNode(Node):
         self.declare_parameter('cubes_state_topic', '')
         # keep-out sphere advertised to the CBF in ik_node (this node never uses it)
         self.declare_parameter('d_safe', 0.12)
+        # The keep-out radius grows while the cube is only PREDICTED (blind zone, arm
+        # occluding the sensor): r = d_safe + speed_uncertainty * |v| * age, capped at
+        # d_safe_max. speed_uncertainty = relative error of the frozen speed (0 = off).
+        self.declare_parameter('speed_uncertainty', 0.0)
+        self.declare_parameter('d_safe_max', 0.20)
         self.declare_parameter('cbf_gain', 0.15)
         # singularity recovery
         self.declare_parameter('ik_timeout', 1.5)
@@ -96,6 +101,8 @@ class AvoidNode(Node):
         self.cube_state_topic = str(p('cube_state_topic'))
         self.cubes_state_topic = str(p('cubes_state_topic'))
         self.d_safe       = float(p('d_safe'))
+        self.speed_unc    = float(p('speed_uncertainty'))
+        self.d_safe_max   = max(float(p('d_safe_max')), self.d_safe)
         self.cbf_gain     = float(np.clip(p('cbf_gain'), 0.0, 1.0))
         self.ik_timeout   = float(p('ik_timeout'))
         self.ik_lift_step = float(p('ik_lift_step'))
@@ -213,7 +220,8 @@ class AvoidNode(Node):
         """Nominal target at time t: triangular sweep until sweep_time, then hold."""
         if self.frozen_nominal is not None:
             return self.frozen_nominal.copy()
-        if t - self.sweep_start >= self.sweep_time:
+        # sweep_time <= 0: sweep forever
+        if self.sweep_time > 0.0 and t - self.sweep_start >= self.sweep_time:
             self.frozen_nominal = self.path_point(self.sweep_start + self.sweep_time)
             self.sweep_finished = True
             self.get_logger().info(
@@ -223,14 +231,19 @@ class AvoidNode(Node):
         return self.path_point(t)
 
     # ------------------------------------------------------------------ cube / CBF
-    def cube_prediction(self, max_age=None):
+    def cube_prediction(self, max_age=None, with_age=False):
         if self.cube is None:
             return None
         pos, vel, t = self.cube
         age = self.now() - t
         if age > (self.cube_timeout if max_age is None else max_age):
             return None
-        return pos + vel * age, vel
+        return (pos + vel * age, vel, age) if with_age else (pos + vel * age, vel)
+
+    def keep_out_radius(self, vel, age):
+        """d_safe, grown with the prediction uncertainty (speed error x time unseen)."""
+        r = self.d_safe + self.speed_unc * float(np.linalg.norm(vel)) * max(age, 0.0)
+        return min(r, self.d_safe_max)
 
     def _predicted_cubes(self):
         """Predicted (pos, vel) of every fresh cube.
@@ -240,7 +253,7 @@ class AvoidNode(Node):
         to the single-cube topic when no multi-cube data is available.
         """
         if not self.cubes:
-            pred = self.cube_prediction()
+            pred = self.cube_prediction(with_age=True)
             return [pred] if pred is not None else []
         out = []
         now = self.now()
@@ -248,7 +261,7 @@ class AvoidNode(Node):
             age = now - t
             if age > self.cube_timeout:
                 continue
-            out.append((pos + vel * age, vel))
+            out.append((pos + vel * age, vel, age))
         return out
 
     def publish_obstacle(self):
@@ -263,11 +276,11 @@ class AvoidNode(Node):
         if not cubes:
             return
         msg = Float64MultiArray()
-        for p_cube, v_cube in cubes:
+        for p_cube, v_cube, age in cubes:
             msg.data.extend([
                 float(p_cube[0]), float(p_cube[1]), float(p_cube[2]),
                 float(v_cube[0]), float(v_cube[1]), float(v_cube[2]),
-                float(self.d_safe), float(self.cbf_gain),
+                float(self.keep_out_radius(v_cube, age)), float(self.cbf_gain),
             ])
         self.obstacle_pub.publish(msg)
 
