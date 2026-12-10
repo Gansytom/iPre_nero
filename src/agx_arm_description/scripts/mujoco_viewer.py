@@ -739,6 +739,11 @@ class MujocoBridge(Node):
             self._track_vel = np.zeros(3)   # velocidad suavizada (para seguir sin lecturas)
             self._coast_time = float(cube_coast_time)
             self.create_subscription(Range, sensor_topic, self._on_real_range, 10)
+            # Preferred source: the tracker's filtered estimate (outliers dropped, fitted
+            # speed). Coasting in the blind zone then uses the SAME speed that
+            # intercept_node uses to time the grasp. Raw Range is only a fallback.
+            self._estimate = None   # (pos mundo, vel mundo, time.monotonic())
+            self.create_subscription(Float64MultiArray, '/cube_state', self._on_cube_estimate, 10)
             self.get_logger().info(
                 f'Cubo: sigue al sensor REAL en "{sensor_topic}" (sensor en {p.tolist()} '
                 f'mirando {d.tolist()}, lecturas validas hasta {sensor_max} m). '
@@ -807,6 +812,12 @@ class MujocoBridge(Node):
             self.data.qvel[d:d + 6] = 0.0
             self._cube_released = False
             self._cube_t0 = self.data.time
+            if self._cube_source == 'sensor':
+                # the new cube starts where it appears, not where the last one was
+                self._track_pos = None
+                self._track_vel = np.zeros(3)
+                self._estimate = None
+                self._measured = None
         self.get_logger().info(
             f'Nuevo cubo en la cinta ({self._cube_active + 1}/{len(self._cubes)}).')
 
@@ -816,6 +827,14 @@ class MujocoBridge(Node):
         if np.isfinite(r) and max(msg.min_range, 0.0) <= r <= self._sensor_max:
             self._measured = (r, time.monotonic())
 
+    def _on_cube_estimate(self, msg):
+        data = np.asarray(msg.data, dtype=float)
+        if data.shape != (6,):
+            return
+        pos = self._base_p + self._base_R @ data[:3]
+        vel = self._base_R @ data[3:]
+        self._estimate = (pos, vel, time.monotonic())
+
     def _track_real_sensor(self):
         """Lleva el cubo a la posicion medida por el sensor real (suavizada).
         Llamar con _data_lock tomado, antes de mj_step."""
@@ -823,6 +842,25 @@ class MujocoBridge(Node):
         if self._track_pos is None:
             self._track_pos = self.data.qpos[q].copy()
         dt = self.model.opt.timestep
+        est = self._estimate
+        if est is not None:
+            pos, est_vel, t_est = est
+            age = time.monotonic() - t_est
+            alpha = 1.0 - np.exp(-dt / self._track_tau) if self._track_tau > 0 else 1.0
+            if age <= self._sensor_timeout:
+                self._track_pos = self._track_pos + alpha * (pos + est_vel * age - self._track_pos)
+                self._track_vel = est_vel.copy()
+                vel = est_vel.copy()
+            elif age <= self._sensor_timeout + self._coast_time:
+                vel = self._track_vel.copy()   # same constant speed as intercept_node
+                self._track_pos = self._track_pos + vel * dt
+            else:
+                vel = np.zeros(3)
+            self.data.qpos[q] = self._track_pos
+            self.data.qpos[self._cube_qadr + 3:self._cube_qadr + 7] = [1.0, 0.0, 0.0, 0.0]
+            self.data.qvel[self._cube_dadr:self._cube_dadr + 3] = vel
+            self.data.qvel[self._cube_dadr + 3:self._cube_dadr + 6] = 0.0
+            return
         meas = self._measured
         vel = np.zeros(3)
         age = time.monotonic() - meas[1] if meas is not None else None
