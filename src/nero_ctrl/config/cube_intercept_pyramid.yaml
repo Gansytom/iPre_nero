@@ -146,6 +146,15 @@ intercept_node_pyramid:
     cube_timeout: 10.0
     max_wait_arrival: 12.0
     max_attempts: 3
+    task: pyramid
+    # --- task / simple mode (shared with cube_intercept_pyramid.yaml) ---
+    # SIMPLE mode (launch argument simple:=true): no intercept planning. The arm goes to a
+    # FIXED grasp pose on the belt, waits there with the gripper open and closes it when
+    # the cube arrives (timing from the cube estimate and close_lead_time).
+    # simple_grasp_point = cube centre at the grasp point (belt axis, belt top + 2.5 cm),
+    # the same point ready_joints was computed for (y = 0.20).
+    simple_mode: false
+    simple_grasp_point: [-0.335, 0.20, 0.089]
     # --- pyramid ---
     pyramid_layers: [3,2,1]        # cubos por fila, de abajo hacia arriba
     pyramid_center: [-0.21, 0.255]    # x, y (base_link). PUNTO DE PARTIDA, hay que validarlo

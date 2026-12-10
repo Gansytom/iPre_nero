@@ -90,6 +90,15 @@ class InterceptNode(Node):
         self.declare_parameter('max_attempts', 3)          # grasp attempts PER cube
 
         # ---- pyramid ----
+        # 'pyramid': stack the cubes (default). 'pick': grasp, lift and hold (the plain
+        # cube_intercept routine, same node so both share every improvement).
+        self.declare_parameter('task', 'pyramid')
+        # SIMPLE mode: no intercept planning, the arm does not follow the cube. It goes
+        # once to a FIXED grasp pose on the belt (simple_grasp_point = cube centre there),
+        # waits with the gripper open and only closes it when the cube arrives (timing
+        # from the cube estimate and close_lead_time, as in the normal mode).
+        self.declare_parameter('simple_mode', False)
+        self.declare_parameter('simple_grasp_point', [-0.335, 0.20, 0.089])
         self.declare_parameter('pyramid_layers', [3, 2, 1])      # cubes per row, bottom first
         self.declare_parameter('pyramid_center', [-0.15, 0.0])   # x, y of the pyramid centre (base frame)
         self.declare_parameter('cube_size', 0.04)                # cube edge, m (check scene.xml!)
@@ -145,6 +154,11 @@ class InterceptNode(Node):
         self.place_hover = float(p('place_hover'))
         self.drop_clearance = float(p('drop_clearance'))
         self.release_wait = float(p('release_wait'))
+        self.task = str(p('task'))
+        if self.task not in ('pyramid', 'pick'):
+            raise ValueError(f"task must be 'pyramid' or 'pick', not {self.task!r}")
+        self.simple_mode = bool(p('simple_mode'))
+        self.simple_point = np.array(p('simple_grasp_point'), dtype=float)
 
         # ---------------- state ----------------
         self.state = None
@@ -182,9 +196,11 @@ class InterceptNode(Node):
 
         self.set_state('WAIT_ROBOT')
         self.create_timer(0.02, self.step)
-        self.get_logger().info(
-            f'Intercept node started. Pyramid of {len(self.slots)} cubes '
-            f'(rows {self.pyramid_layers}) at {self.pyramid_center}.')
+        what = (f'pyramid of {len(self.slots)} cubes (rows {self.pyramid_layers}) at '
+                f'{self.pyramid_center}' if self.task == 'pyramid' else 'pick and lift')
+        how = (f'SIMPLE mode: fixed grasp pose at {self.simple_point.tolist()}, closes when '
+               'the cube arrives' if self.simple_mode else 'intercept planning')
+        self.get_logger().info(f'Intercept node started: {what}; {how}.')
 
     # ======================= pyramid layout =======================
     def build_pyramid_slots(self):
@@ -395,9 +411,27 @@ class InterceptNode(Node):
 
         elif s == 'MOVE_READY':
             if self.arrived():
-                self.set_state('WAIT_CUBE')
+                if self.simple_mode:
+                    self.go_simple_pose()
+                else:
+                    self.set_state('WAIT_CUBE')
             elif self.move_timed_out():
                 self.set_state('DONE')
+
+        # ---------------- simple mode: fixed grasp pose ----------------
+        elif s == 'SIMPLE_PREGRASP':
+            if self.move_timed_out():
+                self.set_state('DONE')
+            elif self.arrived():
+                self.descend()   # DESCEND -> SIMPLE_WAIT (see DESCEND)
+
+        elif s == 'SIMPLE_WAIT':
+            self.simple_wait()
+
+        elif s == 'SIMPLE_REOPEN':
+            # missed: gripper reopened, stay at the grasp pose and wait for the next cube
+            if self.elapsed() >= 0.5:
+                self.set_state('SIMPLE_WAIT')
 
         elif s == 'WAIT_CUBE':
             if self.attempts >= self.max_attempts:
@@ -442,7 +476,7 @@ class InterceptNode(Node):
                     self.retreat()
                     return
             if self.arrived():
-                self.set_state('WAIT_ARRIVAL')
+                self.set_state('SIMPLE_WAIT' if self.simple_mode else 'WAIT_ARRIVAL')
 
         elif s == 'WAIT_ARRIVAL':
             if self.motion_dir is None:
@@ -468,13 +502,13 @@ class InterceptNode(Node):
             width = self.gripper_width
             if width is not None and width < self.grasp_min_width:
                 self.get_logger().warn(f'Missed the cube (gripper width {width:.3f} m).')
-                self.retreat()
+                self.missed()
                 return
             if width is not None and width > self.grasp_max_width:
                 self.get_logger().error(
                     f'The gripper did not close (width {width:.3f} m after '
                     f'{self.close_wait:.1f} s): check the gripper / driver. Retrying.')
-                self.retreat()
+                self.missed()
                 return
             self.get_logger().info(
                 f'Cube grasped (gripper width {width if width is not None else float("nan"):.3f} m). Lifting.')
@@ -484,7 +518,11 @@ class InterceptNode(Node):
 
         elif s == 'LIFT':
             if self.arrived():
-                self.start_transport()
+                if self.task == 'pick':
+                    self.get_logger().info('Cube picked and lifted. Done (task: pick).')
+                    self.set_state('DONE')
+                else:
+                    self.start_transport()
             elif self.move_timed_out():
                 self.set_state('DONE')
 
@@ -541,6 +579,54 @@ class InterceptNode(Node):
             if self.arrived() or self.elapsed() > self.move_timeout:
                 self.send_joint_goal(self.ready_joints)
                 self.set_state('MOVE_READY')
+
+    # ======================= simple mode =======================
+    def go_simple_pose(self):
+        """Fixed grasp pose: above the simple grasp point, then down with the gripper
+        open. No planning: the cube has to come into the gripper."""
+        self.intercept = self.simple_point.copy()
+        self.motion_dir = None
+        self.send_gripper(self.gripper_open)
+        self.send_pose([self.intercept[0], self.intercept[1], self.pregrasp_z])
+        self.set_state('SIMPLE_PREGRASP')
+
+    def simple_wait(self):
+        """Waiting at the grasp pose: close when the PREDICTED cube is close_lead()
+        seconds from the gripper (moving cube) or already under it (static cube)."""
+        if self.attempts >= self.max_attempts:
+            self.get_logger().error(
+                f'Giving up on cube {self.blocks_placed + 1} after {self.attempts} attempts.')
+            self.set_state('DONE')
+            return
+        pred = self.cube_prediction()
+        if pred is None:
+            return
+        pos, vel = pred
+        speed = float(np.linalg.norm(vel))
+        if speed < self.min_speed:
+            if np.linalg.norm(pos[:2] - self.intercept[:2]) < 0.01:
+                self.motion_dir = None
+                self.close()
+            return
+        self.motion_dir = vel / speed
+        t_left = self.time_to_intercept()
+        if t_left is None:
+            return
+        if t_left < -0.1:
+            self.get_logger().info('The predicted cube already passed the gripper; waiting '
+                                   'for the next one.', throttle_duration_sec=3.0)
+            return
+        if t_left <= self.close_lead():
+            self.close()
+
+    def missed(self):
+        """Normal mode: retreat and re-plan. Simple mode: reopen and keep waiting."""
+        if self.simple_mode:
+            self.send_gripper(self.gripper_open)
+            self.cube = None   # do not close again on the cube that just went by
+            self.set_state('SIMPLE_REOPEN')
+        else:
+            self.retreat()
 
     # ======================= actions =======================
     def descend(self):
