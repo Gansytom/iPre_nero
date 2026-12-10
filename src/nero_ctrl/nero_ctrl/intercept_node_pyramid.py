@@ -69,6 +69,9 @@ class InterceptNode(Node):
         self.declare_parameter('descend_time', 2.0)
         self.declare_parameter('time_margin', 0.5)
         self.declare_parameter('close_lead_time', 0.15)    # s the fingers need to close
+        # TEMPORARY fix: close this many METRES earlier on top of close_lead_time (a
+        # fixed distance, converted with the current speed estimate). 0 = off.
+        self.declare_parameter('close_early_distance', 0.0)
         self.declare_parameter('close_wait', 1.5)          # s before checking the grasp
         self.declare_parameter('min_speed', 0.01)          # m/s, slower = static cube
         # Plan only once the speed estimate is stable: during the last speed_settle_time s
@@ -120,6 +123,7 @@ class InterceptNode(Node):
         self.descend_time = float(p('descend_time'))
         self.time_margin = float(p('time_margin'))
         self.close_lead_time = float(p('close_lead_time'))
+        self.close_early_distance = float(p('close_early_distance'))
         self.close_wait = float(p('close_wait'))
         self.min_speed = float(p('min_speed'))
         self.speed_settle_time = float(p('speed_settle_time'))
@@ -453,7 +457,7 @@ class InterceptNode(Node):
             if t_left is None:
                 self.get_logger().warn('Lost the cube estimate.')
                 self.retreat()
-            elif t_left <= self.close_lead_time:
+            elif t_left <= self.close_lead():
                 self.close()
 
         elif s == 'CLOSE':
@@ -583,6 +587,17 @@ class InterceptNode(Node):
         self.send_pose([x_tcp, y_tcp, self.hover_z])
         self.set_state('TRANSPORT')
 
+    def close_lead(self):
+        """Total time before the predicted arrival to start closing: close_lead_time
+        plus the fixed close_early_distance converted with the current speed."""
+        lead = self.close_lead_time
+        pred = self.cube_prediction()
+        if self.close_early_distance > 0.0 and pred is not None:
+            speed = float(np.linalg.norm(pred[1]))
+            if speed >= self.min_speed:
+                lead += self.close_early_distance / speed
+        return lead
+
     def measure_grasp_offset(self):
         """Cube offset along the belt relative to the gripper centre when the fingers
         touched it. Negative = the cube had not reached the centre yet (closed early)."""
@@ -595,11 +610,13 @@ class InterceptNode(Node):
         cube_at_contact = pos + vel * (t_contact - t_est)
         offset = float(np.dot(cube_at_contact - self.intercept, self.motion_dir))
         speed = max(float(np.linalg.norm(vel)), 1e-6)
-        ideal_lead = self.close_lead_time + offset / speed
+        # what the timing would have needed, with close_early_distance kept as it is
+        ideal_lead = (self.close_lead_time + offset / speed)
         self.get_logger().info(
-            f'Grasp: fingers touched the cube {t_contact - self.close_cmd_time:.2f} s after '
-            f'the command; cube {offset * 100:+.1f} cm from the gripper centre along the belt '
-            f'(- = closed early). close_lead_time that would centre it: {ideal_lead:.2f} s')
+            f'Grasp (as PREDICTED from the cube estimate at {speed:.3f} m/s): fingers touched '
+            f'the cube {t_contact - self.close_cmd_time:.2f} s after the command; cube '
+            f'{offset * 100:+.1f} cm from the gripper centre along the belt (- = closed '
+            f'early). close_lead_time that would centre it: {ideal_lead:.2f} s')
         if self.compensate_offset:
             offset = float(np.clip(offset, -self.max_grasp_offset, self.max_grasp_offset))
             self.grasp_offset_xy = offset * np.asarray(self.motion_dir[:2], dtype=float)

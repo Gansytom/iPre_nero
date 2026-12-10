@@ -44,7 +44,11 @@ cube_tracker_node:
     # misses were the passes estimated at 0.077 / 0.079 / 0.063. A 10% speed error is
     # ~0.35 s = 2.4 cm at the grasp point, the whole gripper margin. Fixed speed removes it.
     # Re-measure if the belt speed setting changes (0 = estimate from the sensor).
-    fixed_speed: 0.070
+    # 2026-12-10: back to 0 (estimate). The belt runs at other voltages now: the runs of
+    # 14:49/14:51 assumed 0.070 while the belt went ~0.073-0.077 (sensor log), so the
+    # gripper closed late and took the cubes by their back edge. With the tubes the
+    # estimate is good to ~+-0.005 m/s and follows any voltage. Override: fixed_speed:=X.
+    fixed_speed: 0.0
     # The real Arduino publishes at ~7.4 Hz (the simulated sensor at 20 Hz): the window
     # must hold at least min_samples readings, or the cube is never reported.
     # Covers the whole measurement zone (0.10-0.30 m = 20 cm, ~3 s at 0.07 m/s): the
@@ -106,6 +110,11 @@ intercept_node_pyramid:
     # each grasp now logs the close_lead_time that would have centred the cube: set this
     # to the average of those values.
     close_lead_time: 0.25
+    # TEMPORARY fix (2026-12-10): close an extra fixed distance earlier, on top of
+    # close_lead_time (converted to time with the current speed: 1 cm = ~0.13 s at
+    # 0.075 m/s). Cubes were still taken by their back edge. Remove (0.0) once
+    # close_lead_time / sensor_position are calibrated with the multi-voltage rosbags.
+    close_early_distance: 0.01
     close_wait: 1.5
     min_speed: 0.01          # m/s; below this the cube counts as static (sensor noise)
     # Plan only after the speed estimate has been steady for speed_settle_time s (all
