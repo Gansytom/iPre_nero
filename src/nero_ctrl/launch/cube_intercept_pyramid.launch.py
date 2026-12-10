@@ -72,11 +72,16 @@ def real_sensor_node(context, tracker):
 
 def launch_setup(context, *args, **kwargs):
     mode = LaunchConfiguration('mode').perform(context)
-    config = os.path.join(get_package_share_directory('nero_ctrl'), 'config', 'cube_intercept_pyramid.yaml')
+    # task:=pyramid (stack the cubes) or task:=pick (grasp + lift, cube_intercept.launch.py
+    # includes this file with it). Same node, its own YAML and node name.
+    task = LaunchConfiguration('task').perform(context)
+    yaml_name, node_name = (('cube_intercept_pyramid.yaml', 'intercept_node_pyramid')
+                            if task == 'pyramid' else ('cube_intercept.yaml', 'intercept_node'))
+    config = os.path.join(get_package_share_directory('nero_ctrl'), 'config', yaml_name)
     with open(config) as f:
         params = yaml.safe_load(f)
     tracker = params['cube_tracker_node']['ros__parameters']
-    intercept = params['intercept_node_pyramid']['ros__parameters']
+    intercept = params[node_name]['ros__parameters']
 
     # fixed_speed:=X overrides the YAML: X > 0 = known belt speed (no estimation),
     # 0 = estimate it from the sensor. Empty = use the YAML value.
@@ -85,16 +90,20 @@ def launch_setup(context, *args, **kwargs):
     if fixed:
         tracker_overrides['fixed_speed'] = float(fixed)
     speed = tracker_overrides.get('fixed_speed', tracker.get('fixed_speed', 0.0))
-    print(f'[cube_intercept_pyramid] cube speed: '
+    print(f'[{node_name}] cube speed: '
           + (f'FIXED {speed} m/s (no estimation)' if speed > 0 else 'estimated from the sensor'))
 
     # close_early_distance:=X (m) closes the gripper X metres earlier on top of
     # close_lead_time; only when the argument is given (the YAML keeps it at 0).
-    intercept_overrides = {}
+    intercept_overrides = {'task': task}
+    if LaunchConfiguration('simple').perform(context) == 'true':
+        intercept_overrides['simple_mode'] = True
+        print(f'[{node_name}] SIMPLE mode: fixed grasp pose '
+              f'{intercept.get("simple_grasp_point")}, closes when the cube arrives')
     early = LaunchConfiguration('close_early_distance').perform(context)
     if early:
         intercept_overrides['close_early_distance'] = float(early)
-        print(f'[cube_intercept_pyramid] close_early_distance: {float(early)} m')
+        print(f'[{node_name}] close_early_distance: {float(early)} m')
 
     nodes = [
         Node(package='nero_ctrl', executable='main_node', name='main_node', output='screen'),
@@ -104,7 +113,7 @@ def launch_setup(context, *args, **kwargs):
              output='screen'),
         Node(package='nero_ctrl', executable='cube_tracker_node', name='cube_tracker_node',
              output='screen', parameters=[config, tracker_overrides]),
-        Node(package='nero_ctrl', executable='intercept_node_pyramid', name='intercept_node_pyramid',
+        Node(package='nero_ctrl', executable='intercept_node_pyramid', name=node_name,
              output='screen', parameters=[config, intercept_overrides]),
     ]
 
@@ -199,6 +208,11 @@ def generate_launch_description():
         DeclareLaunchArgument('sensor_noise', default_value='0.003',
                               description='Simulated sensor noise, m (mode:=sim)'),
         DeclareLaunchArgument('rviz', default_value='false', choices=['true', 'false']),
+        DeclareLaunchArgument('task', default_value='pyramid', choices=['pyramid', 'pick'],
+                              description='pyramid: stack the cubes; pick: grasp + lift only'),
+        DeclareLaunchArgument('simple', default_value='false', choices=['true', 'false'],
+                              description='Simple mode: fixed grasp pose, the arm only closes '
+                                          'the gripper when the cube arrives (no planning)'),
         DeclareLaunchArgument('viz', default_value='false', choices=['true', 'false'],
                               description='mode:=real only: MuJoCo viewer mirroring the real '
                                           'arm and the ESTIMATED cube (no commands)'),
