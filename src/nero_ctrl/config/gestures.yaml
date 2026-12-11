@@ -1,0 +1,26 @@
+gesture_node:
+  ros__parameters:
+    threshold: 0.9          # minimum probability
+    stable_frames: 8        # consecutive frames with the same gesture
+    rearm_seconds: 1.0      # time without a hand before the next gesture
+
+gesture_motion_node:
+  ros__parameters:
+    home_joints: [0.0, -0.40, 0.0, 2.0, 0.0, 0.0, 0.0]   # can_module's initial pose
+    centre_offset: [0.0, 0.0, 0.10]   # m from home: centre of figures and up-down
+    wave_height: 0.20       # m above home
+    wave_up: 75.0           # deg the gripper tilts up from home (more than ~80 hits joint limits)
+    wave_width: 0.10        # m to each side
+    wave_tilt: 30.0         # deg the gripper leans to each side as it sways
+    wave_seconds: 5.0       # slowed down further if max_joint_speed requires it
+    up_down_amplitude: 0.08
+    up_down_seconds: 6.0
+    figure_radius: 0.08     # circle, square, triangle
+    figure_seconds: 6.0
+    gripper_closed: 0.0     # grip: total gripper width, m (0.0 closed .. 0.1 open)
+    gripper_open: 0.035     # width between closes: a short stroke makes each close faster
+    grip_roll: 90.0         # deg the gripper turns so that its fingers close vertically
+    grip_cycles: 3          # close/open repetitions
+    gripper_tolerance: 0.005  # m from the target width that counts as reached
+    grip_timeout: 5.0       # s to wait for each close/open (e.g. something in the way)
+    grip_pause_seconds: 0.1 # pause once the gripper got there
