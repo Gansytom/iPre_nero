@@ -1,0 +1,176 @@
+# Cube avoidance routine (nero_ctrl) -- used by launch/cube_avoid.launch.py
+#
+# avoid_node only generates the nominal motion: Cartesian waypoints along the
+# straight line A<->B (sweeping for `sweep_time`, one A->B pass takes `leg_time`).
+# It never modifies the path for the cube.  The keep-out sphere around the cube is
+# advertised on /cbf_obstacle and enforced by the CBF inside ik_node, which filters
+# the joint commands it streams to the arm so the TCP cannot enter that sphere.
+#
+# Key parameters to adjust when the layout changes:
+#   point_a / point_b   -- sweep endpoints, m (base_link frame)
+#   leg_time / sweep_time -- sweep speed and total duration
+#   d_safe / cbf_gain   -- keep-out sphere radius and discrete barrier rate
+#
+# Layout of the real setup (2026-12-04), base_link frame:
+#   conveyor axis x = -0.335 (28 cm from the base block edge at x = -0.055)
+#   belt from y = -0.400 (sensor end) to y = 0.397; belt surface z = 0.064
+#   cube 5 cm -> cube centre z = 0.089, cube top z = 0.114
+#
+# Sim only: scene.xml carries FIVE 5 cm cubes queued OUTSIDE the conveyor, in a line
+#   along the belt axis, the closest one at the conveyor entrance, all advancing in +y.
+#   The MuJoCo bridge publishes their states on '/sim/cubes_state' (6 floats each) and
+#   avoid_node advertises ONE keep-out sphere per cube on '/cbf_obstacle' (8 floats
+#   each).  ik_node enforces ALL spheres simultaneously (multi-obstacle CBF), and the
+#   bridge draws one keep-out sphere per cube.  The launch file wires the
+#   'cubes_state_topic' parameter automatically in mode:=sim, sensor:=sim.
+
+cube_tracker_node:
+  ros__parameters:
+    distance_topic: distance
+    # Same calibration as the pyramid routine (real sensor, 2026-12-10): sensor 5 cm
+    # before the belt start (y = -0.400); z = cube centre (0.089), the height the
+    # tracker reports the cube at -- NOT the physical sensor height.
+    sensor_position: [-0.335, -0.450, 0.089]
+    sensor_direction: [0.0, 1.0, 0.0]        # looking along the conveyor (+y)
+    cube_half_size: 0.025                    # 5 cm cube
+    # < 0.10 m: where the hand places the cube (hand echoes, wrong speeds)
+    min_valid_range: 0.10
+    # beyond: the far end of the belt / fixed echoes; the cube is predicted from here
+    max_valid_range: 0.40
+    # Bags cbf_real_1..5 (2026-12-10): a FIXED ECHO at 0.33-0.35 m (3-7x more readings
+    # there than at nearby ranges, in every bag) held the reading at 0.34 m for up to
+    # 1.5 s while the cube kept moving. The 7 cm jump was below max_jump, so the tracker
+    # took it as "cube stopped" right before the blind zone: the frozen speed came out
+    # 15-35 % (once 82 %) too LOW, the keep-out ball lagged behind the real cube and the
+    # cube reached the gripper first (the collisions). Replaying the bags, with the
+    # settings below the frozen speed is always slightly HIGH (+6 to +17 %, worst +33 %):
+    # the ball runs a bit ahead of the cube, which is the safe side.
+    ignore_bands: [0.325, 0.355]   # the fixed echo (flat list lo, hi[, lo, hi ...])
+    max_jump: 0.04                 # m; at ~38 Hz the cube moves < 1 cm per reading
+    window: 4.0                    # s; the frozen speed is fitted on the whole clean stretch
+    fit_outlier_tol: 0.02          # m; robust refit without readings off the line
+    # s of clean measurement before publishing. At 9-10 V the belt runs 0.13-0.15 m/s and
+    # crosses the measurement zone in ~2 s: 1.5 s left almost no time (cbf_real_7).
+    min_span: 1.0
+    # m/s; only absurd values. 0.12 rejected real 9-10 V cubes (0.127, 0.151 m/s in
+    # cbf_real_7: no keep-out ball at all). The 0.15-0.22 glitches of cbf_real_6 came from
+    # the arm occluding the sensor, removed by keeping the sweep out of the zone.
+    max_speed: 0.30
+    min_samples: 5
+    lost_timeout: 0.6            # s without valid readings -> cube lost
+    outlier_reset_count: 3
+    fixed_speed: 0.0             # estimate the belt speed (it changes with the voltage)
+    # The sweep runs ALONG the belt at cube height, i.e. right through the sensor beam:
+    # the real sensor would measure the gripper and the CBF would make the arm avoid
+    # itself. arm_mask drops the readings at the arm's distance along the beam (forward
+    # kinematics of the model + feedback/joint_states). While the arm is between the
+    # sensor and the cube the cube is occluded and avoid_node predicts it (cube_timeout).
+    arm_mask: true
+    arm_mask_margin: 0.03        # m around each arm part
+    beam_half_angle_deg: 10.0    # beam spread with the tubes on
+    beam_radius: 0.04            # m at the sensor face (covers the real sensor height)
+
+avoid_node:
+  ros__parameters:
+    # ---- Sweep path ---------------------------------------------------------
+    # The arm moves from point_a to point_b and back, repeatedly.  Both endpoints
+    # are at the cube's conveyor height (~0.090 m) and were validated reachable
+    # with healthy joint margins.  Tune x/y/z to your working area.
+    # Keep the WHOLE sweep beyond the sensor's measurement zone. It ends where the cube
+    # centre is at y = sensor_y + max_valid_range + cube_half = -0.45 + 0.40 + 0.025 =
+    # -0.025; the gripper reaches ~3 cm around the TCP, so the TCP stays at y >= 0.03.
+    # Bag cbf_real_6: with point_a at y = -0.22 the gripper sat inside the beam for most
+    # of the sweep, the cube was seen in 0.4-1.8 s glimpses only, its speed came out at
+    # 0.15-0.18 m/s (real ~0.065) and the keep-out ball ran far ahead of the real cube
+    # (no dodge on the way back, wide dodges, the TCP inside the ball). The launch file
+    # warns if a sweep end gets into the measurement zone.
+    point_a: [-0.335, 0.03, 0.090]
+    point_b: [-0.335, 0.33, 0.090]
+    # Seconds for one A->B pass (B->A takes the same time): 0.30 m in 5 s = 0.06 m/s.
+    leg_time: 5.0
+    # Total sweep duration.  After this the arm holds its current point.
+    # Total sweep duration; 0 = sweep forever. (Bags 4 and 5: the arm "stopped" after
+    # ~2.5 round trips because this was 30 s and leg_time 6 s.)
+    sweep_time: 0.0
+    # Seconds between nominal targets published to the IK pipeline (20 Hz).
+    # The CBF is applied to every one of these targets.
+    control_period: 0.05
+
+    # Orientation: pitch 90° (gripper pointing straight down), yaw 180°.
+    grasp_rpy: [0.0, 1.5707963, 3.1415927]
+
+    # Gripper stays closed the whole run (never grasps).
+    gripper_closed: 0.0
+
+    # ready_joints: used only as the IK warm-start seed on startup and as the
+    # emergency home if something goes badly wrong.  NOT the wait position.
+    ready_joints: [0.018, 0.577, -0.878, 1.443, 0.64, 0.661, 1.264]
+
+    # ---- Motion / arrival thresholds ----------------------------------------
+    joint_tolerance: 0.02   # rad, "arrived" criterion
+    settle_time: 0.3        # s, wait this long at goal before declaring arrived
+    move_timeout: 20.0      # s, give up moving and re-send if arm takes too long
+
+    # ---- Cube tracker -------------------------------------------------------
+    # Time the cube prediction is trusted after the last sensor reading (covers
+    # the blind zone in front of the arm).
+    cube_timeout: 7.0
+
+    # ---- CBF keep-out ball --------------------------------------------------
+    # This node does NOT alter the commanded path: it only advertises the cube's
+    # keep-out ball on /cbf_obstacle, and ik_node's CBF keeps the TCP outside it.
+    # Radius of the keep-out sphere centred on the predicted cube.
+    # Set to twice the cube side (cube side = 5 cm -> 10 cm).
+    d_safe: 0.11
+    # Grow the radius while the cube is only predicted: + speed_uncertainty * |v| * age
+    # (15 % speed error: ~+3 cm after 3 s unseen at 0.065 m/s), at most d_safe_max.
+    speed_uncertainty: 0.10
+    # Cap: in cbf_real_6 the radius sat at the old 0.16 cap in every dodge (wide dodges).
+    d_safe_max: 0.14
+    # cbf_gain: discrete barrier rate gamma forwarded to ik_node, in [0, 1].
+    #   0    = filter disabled (the arm is allowed to hit the cube);
+    #   1    = h_next >= 0, the TCP may just reach the sphere surface;
+    #   < 1  = h_next >= (1-gamma) h, keeps a shrinking positive clearance.
+    cbf_gain: 1.0
+
+    # ---- Singularity recovery -----------------------------------------------
+    # If no ik/ik_result arrives within ik_timeout seconds, the IK likely failed
+    # on an unreachable target.  The node lifts z by ik_lift_step and retries,
+    # up to ik_lift_max total lift.  Set ik_timeout = 0 to disable.
+    ik_timeout: 1.5
+    ik_lift_step: 0.02
+    ik_lift_max: 0.12
+
+# CBF safety filter inside ik_node.  It receives the keep-out sphere on
+# /cbf_obstacle and filters every joint command it streams: starting from the
+# previous command, the step toward the IK goal is projected only when needed so
+# the signed distance h = ||p_tcp - p_centre|| - (radius + margin) satisfies the
+# discrete control barrier function  h_next >= (1 - gamma) h_now.  The set {h >= 0}
+# is therefore invariant for the commanded motion, without touching the IK solve.
+inverse_kinematics_node:
+  ros__parameters:
+    cbf_enabled: true
+    cbf_expand_margin: 0.0      # extra clearance added to the advertised radius (m)
+    cbf_timeout: 0.5            # s to keep using the last keep-out ball
+    # z_bias shifts the barrier centre down and grows the effective radius by the
+    # same amount.  Keep it 0 so the enforced radius equals the advertised d_safe.
+    # 0.03: the barrier centre 3 cm below the cube and the radius 3 cm larger. Same
+    # clearance on top of the cube, but the escape direction tilts UP, so the arm goes
+    # over the cube instead of retreating along the belt in front of it.
+    cbf_z_bias: 0.03
+    # Keep the TCP within +-4 cm of the belt axis while dodging (up / along the belt
+    # instead of swinging sideways: real runs went 12 cm off the axis).
+    cbf_x_center: -0.335
+    cbf_x_halfwidth: 0.04
+    # Fingertips (pinch_site) never below this z while dodging: the real arm went down
+    # to z = 0.057 next to the belt (belt top 0.064). Nominal sweep height is 0.090.
+    cbf_floor_z: 0.085
+    cbf_floor_gamma: 0.3
+    # Joint step per control tick toward the IK goal.  The bridge follower moves at
+    # ~lead/0.1 s, so a larger lead lets it reach its joint_speed cap (faster arm).
+    max_step_joint: 0.30
+    max_step_cbf: 0.30
+    # Actual move_j follower speed in sim (rad/s); used for CBF arrival-time lookahead.
+    joint_speed: 2.5
+    # Known-good IK seed used only to pick the reachable branch (not commanded).
+    ready_joints: [0.018, 0.577, -0.878, 1.443, 0.64, 0.661, 1.264]

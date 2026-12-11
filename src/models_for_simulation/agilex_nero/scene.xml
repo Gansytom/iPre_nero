@@ -23,20 +23,85 @@
     <light pos="0 0 1.5" dir="0 0 -1" directional="true"/>
     <geom name="floor" size="0 0 0.05" type="plane" material="groundplane"/>
 
-    <!-- Cubo de 5 cm (size = semi-dimensiones). Parte en el extremo del sensor, apoyado
-         sobre la banda (z = 0.064 + 0.025). gravcomp="1" anula su peso mientras viaja;
-         mujoco_node le impone la velocidad constante y le devuelve la gravedad al agarrarlo. -->
-    <body name="cube" pos="-0.335 -0.371 0.089" gravcomp="1">
+    <!-- Cinco cubos de 5 cm (size = semi-dimensiones) en cola FUERA de la cinta, en fila
+         por el eje de la banda (x = -0.335).  El mas cercano al robot (el primero de la
+         cola) queda justo en el inicio de la cinta (y = -0.40) y los demas detras, fuera
+         de la banda, separados 0.14 m.  Todos avanzan en +y a la misma velocidad, de modo
+         que entran uno tras otro y el brazo barre la trayectoria comun de todos.
+
+         gravcomp="1" anula su peso mientras viajan; mujoco_node les impone la velocidad
+         constante y les devuelve la gravedad al agarrarlos (contacto con los dedos).
+
+         El cubo azul es el "primario" (body 'cube' + freejoint 'cube_free'), el unico que
+         el sensor ultrasimulado / la estimacion siguen.  Los otros cuatro solo se usan en
+         simulacion (velocidad impuesta). -->
+    <body name="cube" pos="-0.335 -0.400 0.089" gravcomp="1">
       <freejoint name="cube_free"/>
       <geom name="cube_geom" type="box" size="0.025 0.025 0.025" rgba="0.2 0.2 0.8 1"
             mass="0.05" friction="1.5 0.01 0.001" condim="4"/>
     </body>
+
+    <body name="cube_2" pos="-0.335 -0.540 0.089" gravcomp="1">
+      <freejoint name="cube_2_free"/>
+      <geom name="cube_2_geom" type="box" size="0.025 0.025 0.025" rgba="0.85 0.15 0.15 1"
+            mass="0.05" friction="1.5 0.01 0.001" condim="4"/>
+    </body>
+
+    <body name="cube_3" pos="-0.335 -0.680 0.089" gravcomp="1">
+      <freejoint name="cube_3_free"/>
+      <geom name="cube_3_geom" type="box" size="0.025 0.025 0.025" rgba="0.15 0.7 0.2 1"
+            mass="0.05" friction="1.5 0.01 0.001" condim="4"/>
+    </body>
+
+    <body name="cube_4" pos="-0.335 -0.820 0.089" gravcomp="1">
+      <freejoint name="cube_4_free"/>
+      <geom name="cube_4_geom" type="box" size="0.025 0.025 0.025" rgba="0.95 0.8 0.1 1"
+            mass="0.05" friction="1.5 0.01 0.001" condim="4"/>
+    </body>
+
+    <body name="cube_5" pos="-0.335 -0.960 0.089" gravcomp="1">
+      <freejoint name="cube_5_free"/>
+      <geom name="cube_5_geom" type="box" size="0.025 0.025 0.025" rgba="0.8 0.2 0.8 1"
+            mass="0.05" friction="1.5 0.01 0.001" condim="4"/>
+    </body>
+
+    <!-- Una zona de evitacion CBF (mocap) + su esfera por cubo.  mujoco_node actualiza la
+         pose/radio de cada una desde /cbf_obstacle (una esfera por cubo, en el orden del
+         mensaje).  La esfera k corresponde al cubo k. -->
+    <body name="cbf_zone" mocap="true" pos="0 0 0">
+      <geom name="cbf_sphere" type="sphere" size="0.10" rgba="1 0.45 0.1 0"
+            contype="0" conaffinity="0" group="2"/>
+    </body>
+    <body name="cbf_zone_2" mocap="true" pos="0 0 0">
+      <geom name="cbf_sphere_2" type="sphere" size="0.10" rgba="1 0.45 0.1 0"
+            contype="0" conaffinity="0" group="2"/>
+    </body>
+    <body name="cbf_zone_3" mocap="true" pos="0 0 0">
+      <geom name="cbf_sphere_3" type="sphere" size="0.10" rgba="1 0.45 0.1 0"
+            contype="0" conaffinity="0" group="2"/>
+    </body>
+    <body name="cbf_zone_4" mocap="true" pos="0 0 0">
+      <geom name="cbf_sphere_4" type="sphere" size="0.10" rgba="1 0.45 0.1 0"
+            contype="0" conaffinity="0" group="2"/>
+    </body>
+    <body name="cbf_zone_5" mocap="true" pos="0 0 0">
+      <geom name="cbf_sphere_5" type="sphere" size="0.10" rgba="1 0.45 0.1 0"
+            contype="0" conaffinity="0" group="2"/>
+    </body>
   </worldbody>
 
-  <!-- El cubo no colisiona con el piso ni con la cinta (sin friccion que lo frene),
+  <!-- Los cubos no colisionan con el piso ni con la cinta (sin friccion que los frene),
        pero si con los dedos del gripper (contype/conaffinity por defecto = 1). -->
   <contact>
     <exclude body1="world" body2="cube"/>
     <exclude body1="base_cinta" body2="cube"/>
+    <exclude body1="world" body2="cube_2"/>
+    <exclude body1="base_cinta" body2="cube_2"/>
+    <exclude body1="world" body2="cube_3"/>
+    <exclude body1="base_cinta" body2="cube_3"/>
+    <exclude body1="world" body2="cube_4"/>
+    <exclude body1="base_cinta" body2="cube_4"/>
+    <exclude body1="world" body2="cube_5"/>
+    <exclude body1="base_cinta" body2="cube_5"/>
   </contact>
 </mujoco>
