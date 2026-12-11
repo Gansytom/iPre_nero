@@ -57,6 +57,21 @@ class InverseKinematicsNodeBodyJacobian(Node):
         self.declare_parameter('max_angle_error', 0.05)       # rad (~2.9 deg)
         self.max_position_error = float(self.get_parameter('max_position_error').value)
         self.max_angle_error = float(self.get_parameter('max_angle_error').value)
+        # Cartesian path (cartesian_speed > 0): instead of streaming the Newton-Raphson
+        # iterates (the arm then moves joint by joint and the gripper tilts on the way:
+        # up to 7 deg while lowering a cube onto the pyramid), the TCP goes in a STRAIGHT
+        # LINE with the orientation interpolated (constant when start and target agree):
+        # an IK every path_step metres, streamed at cartesian_speed so the arm can follow
+        # each point. 0 = off (old behaviour).
+        self.declare_parameter('cartesian_speed', 0.0)        # m/s
+        self.declare_parameter('angular_speed', 0.6)          # rad/s, for orientation changes
+        self.declare_parameter('path_step', 0.005)            # m
+        self.declare_parameter('path_angle_step', 0.02)       # rad
+        self.cartesian_speed = float(self.get_parameter('cartesian_speed').value)
+        self.angular_speed = float(self.get_parameter('angular_speed').value)
+        self.path_step = float(self.get_parameter('path_step').value)
+        self.path_angle_step = float(self.get_parameter('path_angle_step').value)
+        self.stream_dt = 0.01
 
         # publishers
         self.publisher_state = self.create_publisher(Bool, 'inverse_kinematics_ready', latch_qos)
@@ -296,6 +311,14 @@ class InverseKinematicsNodeBodyJacobian(Node):
         if not iterates:
             # Already at the target: still publish it, nodes waiting for a result need one.
             iterates.append(q_copy[:7].copy())
+        self.stream_dt = 0.01
+        if self.cartesian_speed > 0.0:
+            path = self._cartesian_path(target_pos, target_R, arm_dof_count, ee_id)
+            if path is not None:
+                iterates, self.stream_dt = path
+            else:
+                self.get_logger().warn('Cartesian path failed (IK along the line); using the '
+                                       'joint-space path for this move.')
         gripper_position = float(np.clip(gripper_position, 0.0, 0.05))
         commands = [np.concatenate((q, [gripper_position])) for q in iterates]
         if not all(np.all(np.isfinite(c)) for c in commands):
@@ -303,16 +326,81 @@ class InverseKinematicsNodeBodyJacobian(Node):
             return None
         return commands
 
+    # ------------------------------------------------------------ Cartesian path
+    @staticmethod
+    def _axis_angle(R):
+        angle = float(np.arccos(np.clip((np.trace(R) - 1.0) / 2.0, -1.0, 1.0)))
+        if angle < 1e-9:
+            return np.array([0.0, 0.0, 1.0]), 0.0
+        axis = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]])
+        n = np.linalg.norm(axis)
+        return (axis / n if n > 1e-9 else np.array([0.0, 0.0, 1.0])), angle
+
+    @staticmethod
+    def _rodrigues(axis, angle):
+        K = np.array([[0.0, -axis[2], axis[1]], [axis[2], 0.0, -axis[0]],
+                      [-axis[1], axis[0], 0.0]])
+        return np.eye(3) + np.sin(angle) * K + (1.0 - np.cos(angle)) * K @ K
+
+    def _solve_pose(self, q, p, R, arm_dof, ee_id, iters=80, tol=1e-4):
+        """Damped least squares on the space Jacobian, warm-started at q (one waypoint)."""
+        lo, hi = self.model.jnt_range[:arm_dof, 0], self.model.jnt_range[:arm_dof, 1]
+        q = q.copy()
+        for _ in range(iters):
+            self.robot_data.qpos[:arm_dof] = q
+            mujoco.mj_forward(self.model, self.robot_data)
+            pc = self.robot_data.site_xpos[ee_id]
+            Rc = self.robot_data.site_xmat[ee_id].reshape(3, 3)
+            axis, ang = self._axis_angle(R @ Rc.T)
+            e = np.concatenate((p - pc, axis * ang))
+            if np.linalg.norm(e) < tol:
+                return q, True
+            mujoco.mj_jacSite(self.model, self.robot_data, self.jacp, self.jacr, ee_id)
+            J = np.vstack((self.jacp, self.jacr))[:, :arm_dof]
+            dq = J.T @ np.linalg.solve(J @ J.T + 1e-4 * np.eye(6), e)
+            q = np.clip(q + dq, lo, hi)
+        return q, np.linalg.norm(e) < 10 * tol
+
+    def _cartesian_path(self, p_t, R_t, arm_dof, ee_id):
+        """Joint waypoints for a straight TCP line from the current pose to (p_t, R_t),
+        orientation interpolated along the shortest rotation, and the time between
+        waypoints so the TCP moves at cartesian_speed. None if any waypoint fails."""
+        q0 = np.array(self.current_q[:arm_dof], dtype=float)
+        self.robot_data.qpos[:arm_dof] = q0
+        mujoco.mj_forward(self.model, self.robot_data)
+        p0 = self.robot_data.site_xpos[ee_id].copy()
+        R0 = self.robot_data.site_xmat[ee_id].reshape(3, 3).copy()
+        axis, ang = self._axis_angle(R0.T @ R_t)
+        dist = float(np.linalg.norm(p_t - p0))
+        n = max(1, int(np.ceil(dist / self.path_step)), int(np.ceil(ang / self.path_angle_step)))
+        dt = max(0.01, (dist / n) / self.cartesian_speed,
+                 (ang / n) / max(self.angular_speed, 1e-3))
+        q, path = q0, []
+        try:
+            for k in range(1, n + 1):
+                s = k / n
+                p = p0 + s * (p_t - p0)
+                R = R0 @ self._rodrigues(axis, s * ang)
+                q, ok = self._solve_pose(q, p, R, arm_dof, ee_id)
+                if not ok:
+                    return None
+                path.append(q.copy())
+        finally:
+            self.robot_data.qpos[:arm_dof] = self.current_q[:arm_dof]
+            mujoco.mj_forward(self.model, self.robot_data)
+        return path, dt
+
     def publish_commands(self, commands):
-        """Stream the Newton-Raphson iterates (one every 10 ms) so the arm follows the
-        same smooth path as before; only called once the solution was validated."""
+        """Stream the path (Newton iterates every 10 ms, or the Cartesian waypoints at
+        stream_dt); only called once the solution was validated."""
+        dt = self.stream_dt
         for command in commands:
             result_msg = JointState()
             result_msg.name = ["joint1", "joint2", "joint3", "joint4", "joint5", "joint6", "joint7", "gripper"]
             result_msg.position = command.tolist()
             result_msg.effort = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
             self.publisher_result.publish(result_msg)
-            time.sleep(0.01)  # Small delay to ensure the message is sent before the next iteration
+            time.sleep(dt)
         self.get_logger().info(
             f"Published inverse kinematics result ({len(commands)} steps): {commands[-1].tolist()}")
 

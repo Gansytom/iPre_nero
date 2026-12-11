@@ -151,3 +151,13 @@ intercept_node:
     # the same point ready_joints was computed for (y = 0.20).
     simple_mode: false
     simple_grasp_point: [-0.335, 0.20, 0.089]
+
+# IK node: straight-line, constant-orientation TCP moves (see IK_node.cartesian_speed).
+# Bag piramide_cal2_variousV (real arm): with the joint-space path the gripper tilted up
+# to 6 deg while carrying the cube and up to 7 deg while lowering it onto the pyramid
+# (vertical only at the end points). 0.10 m/s ~ the average TCP speed the real arm showed
+# at speed_percent 10; it keeps grasp approach + descent under approach_time (3 s).
+inverse_kinematics_node:
+  ros__parameters:
+    cartesian_speed: 0.10     # m/s, 0 = old joint-space path
+    path_step: 0.005          # m between IK waypoints

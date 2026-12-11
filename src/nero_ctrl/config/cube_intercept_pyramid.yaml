@@ -157,7 +157,12 @@ intercept_node_pyramid:
     simple_grasp_point: [-0.335, 0.20, 0.089]
     # --- pyramid ---
     pyramid_layers: [3,2,1]        # cubos por fila, de abajo hacia arriba
-    pyramid_center: [-0.21, 0.255]    # x, y (base_link). PUNTO DE PARTIDA, hay que validarlo
+    # x, y (base_link). 2026-12-11: moved from [-0.21, 0.255] (2 cm farther from the belt
+    # in x, 4.5 cm in y). IK check of every slot (place + hover): the limiting joint is the
+    # ELBOW (joint4 <= 2.14): it had 0.04 rad of margin, now 0.11; joint6 (wrist) peaks at
+    # 0.38 instead of 0.58. Farther from the belt in x (toward the base) folds the elbow
+    # more: x = -0.17 leaves 0.06 rad, x >= -0.15 is out of reach for some slots.
+    pyramid_center: [-0.19, 0.30]
     cube_size: 0.05                  # cubo de 5 cm
     block_gap: 0.015
     use_pick_height_as_base: false   # la pirámide NO va a la altura de la cinta
@@ -165,3 +170,13 @@ intercept_node_pyramid:
     place_hover: 0.07
     drop_clearance: 0.005
     release_wait: 1.0
+
+# IK node: straight-line, constant-orientation TCP moves (see IK_node.cartesian_speed).
+# Bag piramide_cal2_variousV (real arm): with the joint-space path the gripper tilted up
+# to 6 deg while carrying the cube and up to 7 deg while lowering it onto the pyramid
+# (vertical only at the end points). 0.10 m/s ~ the average TCP speed the real arm showed
+# at speed_percent 10; it keeps grasp approach + descent under approach_time (3 s).
+inverse_kinematics_node:
+  ros__parameters:
+    cartesian_speed: 0.10     # m/s, 0 = old joint-space path
+    path_step: 0.005          # m between IK waypoints
