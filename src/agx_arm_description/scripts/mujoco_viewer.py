@@ -993,6 +993,11 @@ class MujocoBridge(Node):
                 self.data.qpos[q] = pinch
             else:
                 self._update_cube()
+                if self._cube_source == 'velocity' and not self._cube_released:
+                    # simulated cube on the belt (no dynamics here): integrate its motion
+                    dv = self._cube_dadr
+                    self.data.qpos[q] = (self.data.qpos[q]
+                                         + self.data.qvel[dv:dv + 3] * self.model.opt.timestep)
         self.data.time += self.model.opt.timestep
         mujoco.mj_forward(self.model, self.data)
 

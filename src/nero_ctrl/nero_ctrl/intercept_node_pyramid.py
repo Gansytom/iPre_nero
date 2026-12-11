@@ -58,6 +58,11 @@ class InterceptNode(Node):
         # While closing, re-send the close command every this many s (a single command
         # was lost / ignored by the real gripper driver once).
         self.declare_parameter('gripper_resend_period', 0.2)
+        # Test with a VIRTUAL cube on the real arm (mode:=real sensor:=sim): the real
+        # gripper closes on nothing, so its width cannot tell a grasp from a miss. True =
+        # every close counts as a grasp (and the cube is never "dropped") so the whole
+        # pyramid motion runs. Never on a real cube run.
+        self.declare_parameter('skip_grasp_check', False)
         # Where the cube ended up in the gripper (along the belt): estimated at the moment
         # the fingers touch it (gripper width stops shrinking) from the cube prediction.
         # The place pose is shifted by that offset so the cube CENTRE lands on its slot.
@@ -122,6 +127,7 @@ class InterceptNode(Node):
         self.grasp_min_width = float(p('grasp_min_width'))
         self.grasp_max_width = float(p('grasp_max_width'))
         self.gripper_resend_period = float(p('gripper_resend_period'))
+        self.skip_grasp_check = bool(p('skip_grasp_check'))
         self.last_gripper_send = 0.0
         self.compensate_offset = bool(p('compensate_grasp_offset'))
         self.max_grasp_offset = float(p('max_grasp_offset'))
@@ -338,7 +344,7 @@ class InterceptNode(Node):
 
     def holding_cube(self):
         """False if the gripper closed completely (cube slipped out). Unknown = assume yes."""
-        return (self.gripper_width is None
+        return (self.skip_grasp_check or self.gripper_width is None
                 or self.grasp_min_width <= self.gripper_width <= self.grasp_max_width)
 
     def in_region(self, point):
@@ -500,6 +506,8 @@ class InterceptNode(Node):
                     self.send_gripper(self.gripper_closed)
                 return
             width = self.gripper_width
+            if self.skip_grasp_check:
+                width = None   # virtual cube: assume it is in the gripper
             if width is not None and width < self.grasp_min_width:
                 self.get_logger().warn(f'Missed the cube (gripper width {width:.3f} m).')
                 self.missed()

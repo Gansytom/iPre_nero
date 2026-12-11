@@ -110,7 +110,7 @@ def launch_setup(context, *args, **kwargs):
         Node(package='nero_ctrl', executable='can_module', name='can_module', output='screen',
              parameters=[{'send_initial_pose': False, 'forward_ik_gripper': False}]),
         Node(package='nero_ctrl', executable='ik_node', name='inverse_kinematics_node',
-             output='screen'),
+             output='screen', parameters=[config]),
         Node(package='nero_ctrl', executable='cube_tracker_node', name='cube_tracker_node',
              output='screen', parameters=[config, tracker_overrides]),
         Node(package='nero_ctrl', executable='intercept_node_pyramid', name=node_name,
@@ -132,6 +132,40 @@ def launch_setup(context, *args, **kwargs):
             }.items(),
         )
         extra = []
+        if LaunchConfiguration('sensor').perform(context) == 'sim':
+            # REAL arm + VIRTUAL cube and sensor: MuJoCo mirrors the real arm, moves a
+            # virtual cube along the belt and simulates the ultrasonic sensor (/distance,
+            # like the Arduino). The real gripper closes on nothing, so the grasp check is
+            # skipped and the whole pyramid motion runs. No Arduino needed.
+            pose = list(tracker['sensor_position']) + list(tracker['sensor_direction'])
+            vy = LaunchConfiguration('cube_vy').perform(context)
+            extra.append(IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(os.path.join(
+                    get_package_share_directory('agx_arm_description'), 'launch',
+                    'display_mujoco.launch.py')),
+                launch_arguments={
+                    'scene': 'scene.xml',
+                    'model_dir': find_model_dir(),
+                    'viewer_args': (
+                        f'--mirror-topic /feedback/joint_states '
+                        f'--cube-velocity 0 {vy} 0 '
+                        f'--cube-delay {LaunchConfiguration("cube_delay").perform(context)} '
+                        f'--sensor-pose {" ".join(str(v) for v in pose)} '
+                        f'--sensor-noise {LaunchConfiguration("sensor_noise").perform(context)} '
+                        f'--sensor-max {tracker["max_valid_range"] + 0.2}'),
+                }.items(),
+            ))
+            nodes[-1] = Node(package='nero_ctrl', executable='intercept_node_pyramid',
+                             name=node_name, output='screen',
+                             parameters=[config, dict(intercept_overrides,
+                                                      skip_grasp_check=True,
+                                                      # the gripper closes on air: its
+                                                      # timing says nothing about where a
+                                                      # cube would sit, keep slots exact
+                                                      compensate_grasp_offset=False)])
+            print(f'[{node_name}] REAL arm + VIRTUAL cube/sensor (sensor:=sim): grasp check '
+                  'skipped, the gripper closes on the virtual cube')
+            return [backend, *nodes, *extra]
         if LaunchConfiguration('viz').perform(context) == 'true':
             # MuJoCo viewer in MIRROR mode: the simulated arm copies the real joints and
             # the cube follows the tracker estimate (/cube_state), i.e. what the robot
@@ -198,9 +232,11 @@ def generate_launch_description():
         DeclareLaunchArgument('baud_rate', default_value='9600',
                               description='Must match Serial.begin() in the sketch'),
         # sim
-        DeclareLaunchArgument('sensor', default_value='sim', choices=['sim', 'real'],
-                              description='mode:=sim only: simulated ultrasonic sensor, or '
-                                          'the real Arduino driving the simulated cube'),
+        DeclareLaunchArgument('sensor', default_value='', choices=['', 'sim', 'real'],
+                              description='Empty: the natural one (mode:=sim -> simulated, '
+                                          'mode:=real -> Arduino). mode:=sim sensor:=real: real '
+                                          'sensor drives the simulated cube. mode:=real '
+                                          'sensor:=sim: real arm, VIRTUAL cube and sensor'),
         DeclareLaunchArgument('cube_vy', default_value='0.05',
                               description='Cube speed along the conveyor, m/s (mode:=sim)'),
         DeclareLaunchArgument('cube_delay', default_value='10.0',
