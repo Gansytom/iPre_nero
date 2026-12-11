@@ -95,6 +95,14 @@ def launch_setup(context, *args, **kwargs):
 
     # close_early_distance:=X (m) closes the gripper X metres earlier on top of
     # close_lead_time; only when the argument is given (the YAML keeps it at 0).
+    # cartesian_speed:=V (m/s): pace of the straight-line TCP moves (ik_node). The arm
+    # cannot move faster than this stream, so raise it TOGETHER with speed_percent.
+    ik_overrides = {}
+    cs = LaunchConfiguration('cartesian_speed').perform(context)
+    if cs:
+        ik_overrides['cartesian_speed'] = float(cs)
+        print(f'[{node_name}] cartesian_speed: {float(cs)} m/s')
+
     intercept_overrides = {'task': task}
     if LaunchConfiguration('simple').perform(context) == 'true':
         intercept_overrides['simple_mode'] = True
@@ -110,7 +118,7 @@ def launch_setup(context, *args, **kwargs):
         Node(package='nero_ctrl', executable='can_module', name='can_module', output='screen',
              parameters=[{'send_initial_pose': False, 'forward_ik_gripper': False}]),
         Node(package='nero_ctrl', executable='ik_node', name='inverse_kinematics_node',
-             output='screen', parameters=[config]),
+             output='screen', parameters=[config, ik_overrides]),
         Node(package='nero_ctrl', executable='cube_tracker_node', name='cube_tracker_node',
              output='screen', parameters=[config, tracker_overrides]),
         Node(package='nero_ctrl', executable='intercept_node_pyramid', name=node_name,
@@ -246,6 +254,9 @@ def generate_launch_description():
         DeclareLaunchArgument('rviz', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('task', default_value='pyramid', choices=['pyramid', 'pick'],
                               description='pyramid: stack the cubes; pick: grasp + lift only'),
+        DeclareLaunchArgument('cartesian_speed', default_value='',
+                              description='TCP speed (m/s) of the straight-line moves; raise '
+                                          'it together with speed_percent. Empty: YAML (0.10)'),
         DeclareLaunchArgument('simple', default_value='false', choices=['true', 'false'],
                               description='Simple mode: fixed grasp pose, the arm only closes '
                                           'the gripper when the cube arrives (no planning)'),
