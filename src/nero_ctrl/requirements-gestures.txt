@@ -1,0 +1,7 @@
+# For gesture_node only (the rest of nero_ctrl uses the system ROS Python).
+#   python3 -m venv ~/.venvs/nero_gestures
+#   ~/.venvs/nero_gestures/bin/pip install -r requirements-gestures.txt
+mediapipe>=1.3,<2
+onnxruntime>=1.23,<2
+numpy>=1.24
+PyYAML>=6

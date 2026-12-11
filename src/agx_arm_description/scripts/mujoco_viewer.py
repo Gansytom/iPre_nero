@@ -306,6 +306,9 @@ class MujocoBridge(Node):
             self.feedback_pub = self.create_publisher(JointState, feedback_topic, 10)
             self.tcp_pub = self.create_publisher(PoseStamped, 'feedback/tcp_pose', 10)
             self.create_timer(1.0 / rate_hz, self._publish_feedback)
+        # keep-out spheres of the CBF (cube_avoid), drawn in both modes
+        self.cbf_sub = self.create_subscription(
+            Float64MultiArray, '/cbf_obstacle', self._on_cbf_obstacle, 10)
 
         self._setup_cube(cube_velocity, sensor_pose, sensor_rate, sensor_noise, sensor_max,
                          cube_delay, cube_source, sensor_topic, cube_track_tau,
@@ -739,6 +742,36 @@ class MujocoBridge(Node):
         self._cube_pub = self.create_publisher(Float64MultiArray, 'sim/cube_state', 10)
         self.create_subscription(Empty, 'sim/next_cube', self._on_next_cube, 10)
         self.create_timer(0.02, self._publish_cube_state)
+
+        # Cubos extra (solo simulacion): misma velocidad y retardo que el primario, repartidos
+        # por la banda. Se buscan por nombre para no acoplar la escena. Solo se impone la
+        # velocidad; al tocarlos el robot se liberan (como el primario).
+        self._extra_cubes = []
+        for name in ('cube_2', 'cube_3', 'cube_4', 'cube_5'):
+            try:
+                b = self.model.body(name)
+                gid = int(self.model.geom(f'{name}_geom').id)
+            except KeyError:
+                continue
+            jid = int(self.model.body_jntadr[b.id])
+            if jid < 0 or int(self.model.jnt_type[jid]) != int(mujoco.mjtJoint.mjJNT_FREE):
+                continue
+            qadr = int(self.model.jnt_qposadr[jid])
+            dadr = int(self.model.jnt_dofadr[jid])
+            self.data.qpos[qadr:qadr + 7] = self.model.qpos0[qadr:qadr + 7]
+            self.data.qvel[dadr:dadr + 6] = 0.0
+            self._extra_cubes.append({
+                'name': name, 'geom': gid, 'qadr': qadr, 'dadr': dadr,
+                'vel': np.asarray(cube_velocity, dtype=float),
+                'delay': float(cube_delay), 'released': False,
+            })
+        mujoco.mj_forward(self.model, self.data)
+        self._cubes_pub = None
+        if self._extra_cubes:
+            self._cubes_pub = self.create_publisher(Float64MultiArray, 'sim/cubes_state', 10)
+            self.get_logger().info(
+                f'Cubos extra simulados: {len(self._extra_cubes)} '
+                f'(misma velocidad {self._cube_vel.tolist()} m/s) -> topic "sim/cubes_state"')
         if sensor_pose is not None:
             p = np.asarray(sensor_pose[:3], dtype=float)
             d = np.asarray(sensor_pose[3:], dtype=float)
@@ -837,6 +870,25 @@ class MujocoBridge(Node):
         self.get_logger().info(
             f'Nuevo cubo en la cinta ({self._cube_active + 1}/{len(self._cubes)}).')
 
+    def _update_extra_cubes(self):
+        """Velocidad constante de los cubos extra (sim). Llamar con _data_lock tomado."""
+        for c in getattr(self, '_extra_cubes', ()):
+            if c['released']:
+                continue
+            for ct in self.data.contact[:self.data.ncon]:
+                if c['geom'] in (ct.geom1, ct.geom2):
+                    other = ct.geom2 if ct.geom1 == c['geom'] else ct.geom1
+                    if int(self.model.geom_bodyid[other]) in self._robot_bodies:
+                        c['released'] = True
+                        self.get_logger().info(
+                            f"El robot toco {c['name']}: se libera la velocidad constante.")
+                        break
+            if c['released']:
+                continue
+            moving = self.data.time >= c['delay']
+            self.data.qvel[c['dadr']:c['dadr'] + 3] = c['vel'] if moving else 0.0
+            self.data.qvel[c['dadr'] + 3:c['dadr'] + 6] = 0.0
+
     def _on_real_range(self, msg):
         r = float(msg.range)
         # -1 / NaN / fuera de rango (sin cubo en la cinta): se ignora
@@ -850,6 +902,26 @@ class MujocoBridge(Node):
         pos = self._base_p + self._base_R @ data[:3]
         vel = self._base_R @ data[3:]
         self._estimate = (pos, vel, time.monotonic())
+
+    def _on_cbf_obstacle(self, msg):
+        """Recibe /cbf_obstacle (una o varias esferas) para la visualizacion CBF.
+
+        Formato multi-esfera: N grupos de 8 ``[x, y, z, vx, vy, vz, radius, gain]``;
+        la esfera k se dibuja en el cuerpo mocap ``cbf_zone`` / ``cbf_zone_{k+1}``.
+        Fallback de una sola esfera: 5 elementos ``[x, y, z, radius, gain]``.
+        """
+        data = np.asarray(msg.data, dtype=float)
+        if data.size == 0:
+            return
+        zones = []
+        if data.size >= 8 and data.size % 8 == 0:
+            for i in range(0, data.size, 8):
+                d = data[i:i + 8]
+                zones.append((d[:3].copy(), float(d[6]), float(d[7])))
+        elif data.size >= 5:
+            zones.append((data[:3].copy(), float(data[3]), float(data[4])))
+        if zones:
+            self._cbf_zones = zones
 
     def _track_real_sensor(self):
         """Lleva el cubo a la posicion medida por el sensor real (suavizada).
@@ -904,13 +976,26 @@ class MujocoBridge(Node):
         self.data.qvel[self._cube_dadr + 3:self._cube_dadr + 6] = 0.0
 
     def _publish_cube_state(self):
+        states = []
         with self._data_lock:
-            p = self.data.qpos[self._cube_qadr:self._cube_qadr + 3].copy()
-            v = self.data.qvel[self._cube_dadr:self._cube_dadr + 3].copy()
+            states.append((self.data.qpos[self._cube_qadr:self._cube_qadr + 3].copy(),
+                           self.data.qvel[self._cube_dadr:self._cube_dadr + 3].copy()))
+            for c in getattr(self, '_extra_cubes', ()):
+                states.append((self.data.qpos[c['qadr']:c['qadr'] + 3].copy(),
+                               self.data.qvel[c['dadr']:c['dadr'] + 3].copy()))
+        data = []
+        for p, v in states:
+            data.extend((self._base_R.T @ (p - self._base_p)).tolist())
+            data.extend((self._base_R.T @ v).tolist())
+        # primario en '/sim/cube_state' (compat con la estimacion de un solo cubo)
         msg = Float64MultiArray()
-        msg.data = np.concatenate((self._base_R.T @ (p - self._base_p),
-                                   self._base_R.T @ v)).tolist()
+        msg.data = data[:6]
         self._cube_pub.publish(msg)
+        # todos en '/sim/cubes_state' (6 floats por cubo)
+        if self._cubes_pub is not None:
+            allmsg = Float64MultiArray()
+            allmsg.data = data
+            self._cubes_pub.publish(allmsg)
 
     def _publish_range(self):
         geomid = np.zeros(1, dtype=np.int32)
@@ -1010,6 +1095,33 @@ class MujocoBridge(Node):
             self._update_cube()
             for b, f in self._gravity_bodies:
                 self.data.xfrc_applied[b, :3] = f
+            self._update_extra_cubes()
+            # Actualizar zonas de avoidance CBF (una esfera por cubo)
+            zones = getattr(self, '_cbf_zones', None)
+            if zones:
+                if getattr(self, '_cbf_ids', None) is None \
+                        or len(self._cbf_ids) != len(zones):
+                    self._cbf_ids = []
+                    for k in range(len(zones)):
+                        suffix = '' if k == 0 else f'_{k + 1}'
+                        bid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY,
+                                                f'cbf_zone{suffix}')
+                        sid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM,
+                                                f'cbf_sphere{suffix}')
+                        mid = int(self.model.body_mocapid[bid]) if bid >= 0 else -1
+                        self._cbf_ids.append((mid, sid))
+                for k, (center, radius, gain) in enumerate(zones):
+                    mid, sid = self._cbf_ids[k]
+                    if mid >= 0:
+                        self.data.mocap_pos[mid][:] = center
+                    if sid >= 0:
+                        self.model.geom_size[sid][:] = [radius, radius, radius]
+                        self.model.geom_rgba[sid][3] = 0.5 if gain > 0 else 0.0
+                # ocultar esferas sobrantes si llegan menos obstaculos
+                for k in range(len(zones), len(self._cbf_ids)):
+                    _, sid = self._cbf_ids[k]
+                    if sid >= 0:
+                        self.model.geom_rgba[sid][3] = 0.0
             mujoco.mj_step(self.model, self.data)
 
 
