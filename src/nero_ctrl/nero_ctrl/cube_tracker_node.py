@@ -122,6 +122,9 @@ class CubeTrackerNode(Node):
         # after a gap (e.g. the cube crossing an ignored echo band) gave ~0 speed and
         # replaced the good estimate the consumer keeps predicting with.
         self.declare_parameter('min_span', 0.0)
+        # Plausibility: estimates faster than this (m/s) are not published. Short glimpses
+        # between arm occlusions gave 0.15-0.22 m/s for a 0.065 m/s belt. 0 = off.
+        self.declare_parameter('max_speed', 0.0)
         # Arm mask (see ArmMask): drop readings that are the arm crossing the beam.
         self.declare_parameter('arm_mask', False)
         self.declare_parameter('arm_mask_bodies',
@@ -149,6 +152,7 @@ class CubeTrackerNode(Node):
                              if flat[i + 1] > flat[i]]
         self.fit_tol = float(p('fit_outlier_tol'))
         self.min_span = float(p('min_span'))
+        self.max_speed = float(p('max_speed'))
         self.outlier_reset_count = int(p('outlier_reset_count'))
         self.pending = []        # consecutive rejected (jumping) readings
         self.last_valid_t = None
@@ -250,6 +254,10 @@ class CubeTrackerNode(Node):
                 if keep.all() or keep.sum() < self.min_samples:
                     break
                 (s_now, speed), *_ = np.linalg.lstsq(A[keep], ss[keep], rcond=None)
+        if self.max_speed > 0.0 and abs(speed) > self.max_speed:
+            self.get_logger().info(f'Implausible speed {speed:.3f} m/s (> {self.max_speed}): '
+                                   'not published.', throttle_duration_sec=2.0)
+            return
         if self.fixed_speed > 0.0:
             speed = self.fixed_speed
             s_now = float(np.mean(ss - speed * ts))   # same line, known slope

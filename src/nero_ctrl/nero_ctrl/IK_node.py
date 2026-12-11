@@ -73,6 +73,11 @@ class InverseKinematicsNodeBodyJacobian(Node):
         # Negative = off.
         self.declare_parameter('cbf_floor_z', -1.0)
         self.declare_parameter('cbf_floor_gamma', 0.3)
+        # Lateral walls for the TCP: |x_tcp - cbf_x_center| <= cbf_x_halfwidth (two CBF
+        # half-spaces). Keeps the dodge over the belt (up / along it) instead of swinging
+        # sideways (real runs: up to 12 cm off the belt axis). halfwidth <= 0 = off.
+        self.declare_parameter('cbf_x_center', -0.335)
+        self.declare_parameter('cbf_x_halfwidth', -1.0)
         self.declare_parameter('max_step_joint', 0.05)        # rad, nominal joint step
         self.declare_parameter('max_step_cbf', 0.12)         # rad, CBF joint step limit
         self.declare_parameter('joint_speed', 0.8)           # rad/s, for arrival-time estimate
@@ -87,6 +92,8 @@ class InverseKinematicsNodeBodyJacobian(Node):
         self.cbf_z_bias = float(self.get_parameter('cbf_z_bias').value)
         self.cbf_floor_z = float(self.get_parameter('cbf_floor_z').value)
         self.cbf_floor_gamma = float(self.get_parameter('cbf_floor_gamma').value)
+        self.cbf_x_center = float(self.get_parameter('cbf_x_center').value)
+        self.cbf_x_halfwidth = float(self.get_parameter('cbf_x_halfwidth').value)
         self.cbf_lookahead = float(self.get_parameter('cbf_lookahead').value)
         self.max_step_joint = float(self.get_parameter('max_step_joint').value)
         self.max_step_cbf = float(self.get_parameter('max_step_cbf').value)
@@ -224,6 +231,15 @@ class InverseKinematicsNodeBodyJacobian(Node):
             h_floor = float(p_tcp[2]) - self.cbf_floor_z
             terms.append({'g': g, 'gg': float(np.sum(g * g)),
                           'rhs': -self.cbf_floor_gamma * h_floor})
+
+        if self.cbf_enabled and self.cbf_x_halfwidth > 0.0:
+            gx = J_lin[0].copy()
+            gg = float(np.sum(gx * gx))
+            x = float(p_tcp[0])
+            h_hi = (self.cbf_x_center + self.cbf_x_halfwidth) - x    # x <= centre + w
+            h_lo = x - (self.cbf_x_center - self.cbf_x_halfwidth)    # x >= centre - w
+            terms.append({'g': -gx, 'gg': gg, 'rhs': -self.cbf_floor_gamma * h_hi})
+            terms.append({'g': gx, 'gg': gg, 'rhs': -self.cbf_floor_gamma * h_lo})
 
         if terms:
             # Sequential projection onto all constraints (min-norm, along g).

@@ -49,7 +49,13 @@ cube_tracker_node:
     max_jump: 0.04                 # m; at ~38 Hz the cube moves < 1 cm per reading
     window: 4.0                    # s; the frozen speed is fitted on the whole clean stretch
     fit_outlier_tol: 0.02          # m; robust refit without readings off the line
-    min_span: 0.8                  # s; ignore short re-detections after a gap
+    # s of clean measurement before publishing. At 9-10 V the belt runs 0.13-0.15 m/s and
+    # crosses the measurement zone in ~2 s: 1.5 s left almost no time (cbf_real_7).
+    min_span: 1.0
+    # m/s; only absurd values. 0.12 rejected real 9-10 V cubes (0.127, 0.151 m/s in
+    # cbf_real_7: no keep-out ball at all). The 0.15-0.22 glitches of cbf_real_6 came from
+    # the arm occluding the sensor, removed by keeping the sweep out of the zone.
+    max_speed: 0.30
     min_samples: 5
     lost_timeout: 0.6            # s without valid readings -> cube lost
     outlier_reset_count: 3
@@ -70,10 +76,18 @@ avoid_node:
     # The arm moves from point_a to point_b and back, repeatedly.  Both endpoints
     # are at the cube's conveyor height (~0.090 m) and were validated reachable
     # with healthy joint margins.  Tune x/y/z to your working area.
-    point_a: [-0.335, -0.22, 0.090]
+    # Keep the WHOLE sweep beyond the sensor's measurement zone. It ends where the cube
+    # centre is at y = sensor_y + max_valid_range + cube_half = -0.45 + 0.40 + 0.025 =
+    # -0.025; the gripper reaches ~3 cm around the TCP, so the TCP stays at y >= 0.03.
+    # Bag cbf_real_6: with point_a at y = -0.22 the gripper sat inside the beam for most
+    # of the sweep, the cube was seen in 0.4-1.8 s glimpses only, its speed came out at
+    # 0.15-0.18 m/s (real ~0.065) and the keep-out ball ran far ahead of the real cube
+    # (no dodge on the way back, wide dodges, the TCP inside the ball). The launch file
+    # warns if a sweep end gets into the measurement zone.
+    point_a: [-0.335, 0.03, 0.090]
     point_b: [-0.335, 0.33, 0.090]
-    # Seconds for one A->B pass (B->A takes the same time).
-    leg_time: 6.0
+    # Seconds for one A->B pass (B->A takes the same time): 0.30 m in 5 s = 0.06 m/s.
+    leg_time: 5.0
     # Total sweep duration.  After this the arm holds its current point.
     # Total sweep duration; 0 = sweep forever. (Bags 4 and 5: the arm "stopped" after
     # ~2.5 round trips because this was 30 s and leg_time 6 s.)
@@ -110,8 +124,9 @@ avoid_node:
     d_safe: 0.11
     # Grow the radius while the cube is only predicted: + speed_uncertainty * |v| * age
     # (15 % speed error: ~+3 cm after 3 s unseen at 0.065 m/s), at most d_safe_max.
-    speed_uncertainty: 0.15
-    d_safe_max: 0.16
+    speed_uncertainty: 0.10
+    # Cap: in cbf_real_6 the radius sat at the old 0.16 cap in every dodge (wide dodges).
+    d_safe_max: 0.14
     # cbf_gain: discrete barrier rate gamma forwarded to ik_node, in [0, 1].
     #   0    = filter disabled (the arm is allowed to hit the cube);
     #   1    = h_next >= 0, the TCP may just reach the sphere surface;
@@ -139,7 +154,14 @@ inverse_kinematics_node:
     cbf_timeout: 0.5            # s to keep using the last keep-out ball
     # z_bias shifts the barrier centre down and grows the effective radius by the
     # same amount.  Keep it 0 so the enforced radius equals the advertised d_safe.
-    cbf_z_bias: 0.0
+    # 0.03: the barrier centre 3 cm below the cube and the radius 3 cm larger. Same
+    # clearance on top of the cube, but the escape direction tilts UP, so the arm goes
+    # over the cube instead of retreating along the belt in front of it.
+    cbf_z_bias: 0.03
+    # Keep the TCP within +-4 cm of the belt axis while dodging (up / along the belt
+    # instead of swinging sideways: real runs went 12 cm off the axis).
+    cbf_x_center: -0.335
+    cbf_x_halfwidth: 0.04
     # Fingertips (pinch_site) never below this z while dodging: the real arm went down
     # to z = 0.057 next to the belt (belt top 0.064). Nominal sweep height is 0.090.
     cbf_floor_z: 0.085
