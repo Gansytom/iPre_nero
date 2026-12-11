@@ -81,10 +81,47 @@ def launch_setup(context, *args, **kwargs):
     tracker = params['cube_tracker_node']['ros__parameters']
     avoid   = params['avoid_node']['ros__parameters']
 
+    # hold_y:=Y -> HOLD routine: point_a = point_b = (belt axis x, Y, sweep height), the
+    # arm stands still at that point and only the CBF moves it when a cube comes.
+    hold = {}
+    hold_y = LaunchConfiguration('hold_y').perform(context)
+    if hold_y:
+        p = [float(avoid['point_b'][0]), float(hold_y), float(avoid['point_b'][2])]
+        hold = {'point_a': p, 'point_b': p}
+        avoid = dict(avoid, point_a=p, point_b=p)   # for the zone check below
+        print(f'[cube_avoid] HOLD: the arm waits at {p} (point_a = point_b)')
+
+    # The sweep must stay beyond the sensor's measurement zone, or the gripper sits in
+    # the beam, the cube is only seen in glimpses and its speed estimate is wrong.
+    zone_end_y = (tracker['sensor_position'][1] + tracker['max_valid_range']
+                  + tracker.get('cube_half_size', 0.025))
+    sweep_min_y = min(avoid['point_a'][1], avoid['point_b'][1])
+    if sweep_min_y < zone_end_y + 0.05:
+        print(f'[cube_avoid] WARNING: the sweep reaches y = {sweep_min_y:.3f}, inside or '
+              f'next to the sensor measurement zone (ends at y = {zone_end_y:.3f}). Keep '
+              f'point_a / point_b at y >= {zone_end_y + 0.05:.3f}.')
+
     # In sim the bridge publishes the true cube state on '/sim/cube_state'. Feed that
     # to avoid_node so the CBF keep-out ball tracks the real cube instead of the noisy
     # ultrasonic estimate.  Real mode keeps the '/cube_state' estimator default.
     avoid_params = [config]
+    if hold:
+        avoid_params.append(hold)
+    # d_safe:=R (m) sets the keep-out radius; d_safe_max:=R2 its cap while the cube is
+    # only predicted. Empty = YAML values. The cap never stays below d_safe.
+    radius = {}
+    r = LaunchConfiguration('d_safe').perform(context)
+    r_max = LaunchConfiguration('d_safe_max').perform(context)
+    if r:
+        radius['d_safe'] = float(r)
+    if r_max:
+        radius['d_safe_max'] = float(r_max)
+    if radius:
+        r0 = radius.get('d_safe', avoid['d_safe'])
+        radius['d_safe_max'] = max(radius.get('d_safe_max', avoid.get('d_safe_max', r0)), r0)
+        print(f'[cube_avoid] keep-out radius: d_safe {r0:.3f} m, '
+              f'grows up to d_safe_max {radius["d_safe_max"]:.3f} m')
+        avoid_params.append(radius)
     if mode == 'sim':
         sim_avoid = {'cube_state_topic': '/sim/cube_state'}
         # Multi-cube ground truth only for the fully simulated run; with the real
@@ -192,6 +229,16 @@ def generate_launch_description():
                               description='Simulated sensor noise, m (mode:=sim)'),
         DeclareLaunchArgument('joint_speed', default_value='2.5',
                               description='move_j follower speed, rad/s (mode:=sim)'),
+        DeclareLaunchArgument('hold_y', default_value='',
+                              description='Hold routine: point_a = point_b at this y (m) on '
+                                          'the belt axis; the arm waits for the cubes. '
+                                          'Empty: sweep point_a <-> point_b (YAML)'),
+        DeclareLaunchArgument('d_safe', default_value='',
+                              description='Keep-out sphere radius (m) of the CBF. '
+                                          'Empty: cube_avoid.yaml'),
+        DeclareLaunchArgument('d_safe_max', default_value='',
+                              description='Max radius (m) while the cube is only predicted. '
+                                          'Empty: cube_avoid.yaml'),
         DeclareLaunchArgument('rviz', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('start_delay', default_value='2.0'),
         OpaqueFunction(function=launch_setup),
