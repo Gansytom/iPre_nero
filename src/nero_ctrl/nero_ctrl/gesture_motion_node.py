@@ -5,11 +5,14 @@
                     circle / square / triangle -> draws that figure in the air,
                     grip -> turns the gripper so it closes vertically, then closes and
                     opens it grip_cycles times
-  -> joint_goal (streamed) -> can_module -> control/move_j
+  -> input_obj_position (gripper pose, streamed) -> main_node -> ik_node -> can_module
+     -> control/move_j
   -> gripper_command (width, m) -> can_module -> control/joint_states
 
-gesture_busy (Bool, latched) is true while the arm is moving; gestures received
-meanwhile are ignored.
+The joint paths are planned (and checked for reach and collisions) at start-up; while
+moving, the gripper pose along them is sent to ik_node, like avoid_node and
+intercept_node do. gesture_busy (Bool, latched) is true while the arm is moving and
+until the gripper is back at its home pose; gestures received meanwhile are ignored.
 """
 import numpy as np
 import rclpy
@@ -17,10 +20,10 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, DurabilityPolicy
 from sensor_msgs.msg import JointState
-from std_msgs.msg import Bool, Float64, String
+from std_msgs.msg import Bool, Float64, Float64MultiArray, String
 
 from nero_ctrl.gesture_motions import (
-    ARM_JOINTS, FIGURES, MotionPlanner, timed, transfer)
+    ARM_JOINTS, FIGURES, MotionPlanner, rpy_degrees, timed, transfer)
 from nero_ctrl.main_node import find_scene_xml
 
 RATE = 50.0
@@ -48,6 +51,8 @@ class GestureMotionNode(Node):
         self.declare_parameter('grip_timeout', 5.0)         # s per close/open (e.g. blocked)
         self.declare_parameter('grip_pause_seconds', 0.1)   # pause once it got there
         self.declare_parameter('grip_cycles', 3)
+        self.declare_parameter('home_position_tolerance', 0.01)   # m: gripper back home
+        self.declare_parameter('home_angle_tolerance', 5.0)       # deg
         p = lambda name: self.get_parameter(name).value
         self.speed = float(p('max_joint_speed'))
         self.gripper_closed = float(p('gripper_closed'))
@@ -56,6 +61,8 @@ class GestureMotionNode(Node):
         self.grip_timeout = float(p('grip_timeout'))
         self.grip_pause = float(p('grip_pause_seconds'))
         self.grip_cycles = int(p('grip_cycles'))
+        self.home_position_tolerance = float(p('home_position_tolerance'))
+        self.home_angle_tolerance = np.radians(float(p('home_angle_tolerance')))
 
         # planned once at start-up, so a bad parameter fails here and not mid-motion
         planner = MotionPlanner(find_scene_xml(), p('home_joints'), p('centre_offset'))
@@ -77,11 +84,12 @@ class GestureMotionNode(Node):
         self.trajectory = None
         self.gripper_events = {}   # trajectory step -> gripper width to send there
         self.gripper_width = None
+        self.gripper_target = self.gripper_open   # 7th value of input_obj_position
         self.gripper_wait = None   # (target width, time sent) while the gripper moves
         self.step_index = 0
 
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        self.goal_pub = self.create_publisher(JointState, 'joint_goal', 10)
+        self.target_pub = self.create_publisher(Float64MultiArray, 'input_obj_position', 10)
         self.gripper_pub = self.create_publisher(Float64, 'gripper_command', 10)
         self.busy_pub = self.create_publisher(Bool, 'gesture_busy', latched)
         self.create_subscription(JointState, 'feedback/joint_states', self.on_feedback, 10)
@@ -100,10 +108,18 @@ class GestureMotionNode(Node):
         self.q = np.array([position[n] for n in ARM_JOINTS])
         self.gripper_width = position.get('gripper')
         self.feedback_time = self.now()
-        if not self.ready and np.abs(self.q - self.planner.home).max() < 0.1:
+        if not self.ready and self.trajectory is None and self.at_home():
             self.ready = True
             self.busy_pub.publish(Bool(data=False))
             self.get_logger().info('Arm at home. Ready for gestures.')
+
+    def at_home(self):
+        """Gripper at its home pose. Checked on the pose and not on the joints: ik_node
+        may bring the arm back with the redundant joint a little off home_joints."""
+        position, rotation = self.planner.fk(self.q)
+        cos_angle = (np.trace(self.planner.home_rot @ rotation.T) - 1) / 2
+        return (np.linalg.norm(position - self.planner.home_pos) < self.home_position_tolerance
+                and np.arccos(np.clip(cos_angle, -1, 1)) < self.home_angle_tolerance)
 
     def on_gesture(self, msg):
         name = msg.data
@@ -169,14 +185,12 @@ class GestureMotionNode(Node):
             self.get_logger().error('Joint feedback lost, motion aborted.')
             self.finish()
             return
-        msg = JointState()
-        msg.name = list(ARM_JOINTS)
-        msg.position = self.trajectory[self.step_index].tolist()
-        self.goal_pub.publish(msg)
+        self.send_pose(self.trajectory[self.step_index])
         if self.step_index in self.gripper_events:
             target = self.gripper_events[self.step_index]
             if self.gripper_wait is None:
                 self.gripper_pub.publish(Float64(data=target))
+                self.gripper_target = target
                 self.gripper_wait = (target, self.now())
             if not self.gripper_arrived():
                 return   # stay on this step until the gripper got there
@@ -184,6 +198,16 @@ class GestureMotionNode(Node):
         self.step_index += 1
         if self.step_index == len(self.trajectory):
             self.finish()
+
+    def send_pose(self, q):
+        """Gripper pose of the planned joints q -> ik_node, as
+        [x, y, z, roll, pitch, yaw (deg), gripper width]. main_node converts the angles
+        to radians; the gripper itself is driven by gripper_command."""
+        position, rotation = self.planner.fk(q)
+        msg = Float64MultiArray()
+        msg.data = ([float(v) for v in position] + rpy_degrees(rotation)
+                    + [float(self.gripper_target)])
+        self.target_pub.publish(msg)
 
     def gripper_arrived(self):
         target, sent = self.gripper_wait
@@ -198,10 +222,12 @@ class GestureMotionNode(Node):
         return False
 
     def finish(self):
+        """Stop streaming. Still busy: on_feedback frees the node once the gripper is
+        back at its home pose (ik_node keeps holding the last pose sent)."""
         self.trajectory = None
         self.gripper_wait = None
-        self.busy_pub.publish(Bool(data=False))
-        self.get_logger().info('Motion finished.')
+        self.ready = False
+        self.get_logger().info('Motion finished. Waiting for the arm to reach home.')
 
 
 def main(args=None):

@@ -1,7 +1,9 @@
 """Joint trajectories for the gesture responses (planning only, no ROS).
 
 Every motion is a Cartesian path of the gripper (MuJoCo site 'pinch_site') turned into
-joint positions with inverse kinematics, and checked for reach and collisions.
+joint positions with inverse kinematics, and checked for reach and collisions. These
+joint paths are a pre-check and set the timing: at run time gesture_motion_node sends
+the gripper poses along them to ik_node, which computes the joints the arm follows.
 """
 import mujoco
 import numpy as np
@@ -38,6 +40,18 @@ def axis_angle(axis, angle):
     k = np.asarray(axis, dtype=float) / np.linalg.norm(axis)
     K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
     return np.eye(3) + np.sin(angle) * K + (1 - np.cos(angle)) * K @ K
+
+
+def rpy_degrees(R):
+    """[roll, pitch, yaw] in degrees with R = Rz(yaw) Ry(pitch) Rx(roll), the convention
+    of ik_node (it gets them in degrees on input_obj_position, through main_node)."""
+    cos_pitch = np.hypot(R[2, 1], R[2, 2])
+    pitch = np.arctan2(-R[2, 0], cos_pitch)
+    if cos_pitch > 1e-6:
+        roll, yaw = np.arctan2(R[2, 1], R[2, 2]), np.arctan2(R[1, 0], R[0, 0])
+    else:   # pitch = +-90 deg: only roll -+ yaw is defined, take roll = 0
+        roll, yaw = 0.0, np.arctan2(-R[0, 1], R[1, 1])
+    return np.degrees([roll, pitch, yaw]).tolist()
 
 
 class MotionPlanner:

@@ -24,3 +24,17 @@ gesture_motion_node:
     gripper_tolerance: 0.005  # m from the target width that counts as reached
     grip_timeout: 5.0       # s to wait for each close/open (e.g. something in the way)
     grip_pause_seconds: 0.1 # pause once the gripper got there
+    home_position_tolerance: 0.01  # m: gripper back at its home pose -> ready again
+    home_angle_tolerance: 5.0      # deg
+
+# ik_node turns the streamed gripper poses into joint commands. No obstacles here, so
+# its CBF does nothing.
+inverse_kinematics_node:
+  ros__parameters:
+    # first IK seed (picks the solution branch): the gestures start from home
+    ready_joints: [0.0, -0.40, 0.0, 2.0, 0.0, 0.0, 0.0]   # = home_joints
+    # Max joint lead (rad) of each command over the measured joints. The arm follows at
+    # ~lead / 0.1 s: the default 0.05 left it up to 19 cm behind the streamed poses in
+    # sim. Same as cube_avoid.yaml; the speed is set by max_joint_speed of the motions.
+    max_step_joint: 0.30
+    max_step_cbf: 0.30
