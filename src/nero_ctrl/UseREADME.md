@@ -129,3 +129,42 @@ source ~/Projects/iPre_nero/install/setup.bash
 ros2 launch nero_ctrl nero_can_ctrl.launch.py
 ros2 launch nero_ctrl nero_can_ctrl_ik.launch.py
 ```
+
+## Gesture control
+
+The arm answers hand gestures seen by a webcam: `hello` -> it waves with the gripper
+tilted up, swaying and leaning from side to side, `six-seven` -> the
+end effector goes up and down, `circle` and `square` -> the end effector draws that figure
+in the air, `grip` -> the gripper turns so its fingers close vertically, then closes and
+opens 3 times.
+
+Figure gestures draw the ideal shape; the arm does not copy the movement of your hand.
+Up to two hands are tracked, so two-hand gestures such as `six-seven` work with a
+model trained on two-hand recordings.
+`triangle` is also ready: record and train a class with that name.
+
+Once per computer, create the environment for `gesture_node` (from `src/nero_ctrl`):
+
+```
+python3 -m venv ~/.venvs/nero_gestures
+~/.venvs/nero_gestures/bin/pip install -r requirements-gestures.txt
+```
+
+Then:
+
+```
+colcon build --packages-select nero_ctrl
+source install/setup.bash
+ros2 launch nero_ctrl gesture.launch.py              # simulation
+ros2 launch nero_ctrl gesture.launch.py mode:=real   # physical arm, can0 active
+```
+
+After a gesture, take your hand out of the image; the next one is accepted once the arm
+has finished. To try a motion without the camera:
+
+```
+ros2 topic pub --once /gesture std_msgs/msg/String "{data: circle}"
+```
+
+To update the model, replace `models/gesture_model.onnx` and build again.
+On the real arm keep the E-stop at hand and the space around the arm clear.
