@@ -5,9 +5,7 @@ Webcam gestures answered by the arm: hello -> wave, six-seven -> up and down,
 circle / square / triangle -> draws that figure in the air, grip -> turns the gripper
 and closes it 3 times.
 
-  gesture_node -> gesture -> gesture_motion_node -> input_obj_position -> main_node
-    -> ik_node -> can_module -> control/move_j
-  gesture_motion_node -> gripper_command -> can_module -> control/joint_states
+  gesture_node -> gesture -> gesture_motion_node -> joint_goal -> can_module -> control/move_j
 
   mode:=sim  (default)  MuJoCo + RViz
   mode:=real            physical arm over CAN (activate can0 first)
@@ -67,12 +65,7 @@ def launch_setup(context, *args, **kwargs):
     )
     control = [
         Node(package='nero_ctrl', executable='main_node', name='main_node', output='screen'),
-        # can_module still moves the arm home at start-up (send_initial_pose); from then
-        # on the arm follows ik_node. The gripper only goes by gripper_command.
-        Node(package='nero_ctrl', executable='can_module', name='can_module', output='screen',
-             parameters=[{'forward_ik_gripper': False}]),
-        Node(package='nero_ctrl', executable='ik_node', name='inverse_kinematics_node',
-             output='screen', parameters=[config]),
+        Node(package='nero_ctrl', executable='can_module', name='can_module', output='screen'),
         Node(package='nero_ctrl', executable='gesture_motion_node', name='gesture_motion_node',
              output='screen', parameters=[config, {'max_joint_speed': float(speed)}]),
     ]
