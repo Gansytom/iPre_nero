@@ -1,0 +1,49 @@
+<mujoco model="nero_throw_scene">
+  <!-- Escena para la rutina de lanzamiento (throw_node):
+       - el cubo esta DETENIDO sobre la cinta en un punto fijo y SI choca con la banda y el
+         piso (en scene.xml no, para que deslice sin friccion);
+       - un blanco (caja abierta) sobre la mesa, hacia -x (al otro lado de la cinta).
+       El bridge anula la gravedad del mundo (el brazo real se compensa solo); con
+       --free-gravity se la aplica de vuelta a los cuerpos libres (el cubo), asi vuela
+       en parabola. Posiciones en base_link = mundo (la base esta en el origen, z = 0 = mesa). -->
+  <include file="nero.xml"/>
+  <include file="cinta.xml"/>
+
+  <statistic center="-0.3 0.1 0.2" extent="0.9"/>
+
+  <visual>
+    <headlight diffuse="0.6 0.6 0.6" ambient="0.3 0.3 0.3" specular="0 0 0"/>
+    <rgba haze="0.15 0.25 0.35 1"/>
+    <global azimuth="45" elevation="-25"/>
+  </visual>
+
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.3 0.5 0.7" rgb2="0 0 0" width="512" height="3072"/>
+    <texture type="2d" name="groundplane" builtin="checker" mark="edge" rgb1="0.2 0.3 0.4" rgb2="0.1 0.2 0.3"
+      markrgb="0.8 0.8 0.8" width="300" height="300"/>
+    <material name="groundplane" texture="groundplane" texuniform="true" texrepeat="5 5" reflectance="0.2"/>
+    <material name="target" rgba="0.85 0.25 0.15 1"/>
+  </asset>
+
+  <worldbody>
+    <light pos="0 0 1.5" dir="0 0 -1" directional="true"/>
+    <geom name="floor" size="0 0 0.05" type="plane" material="groundplane" friction="1.0 0.005 0.0001"/>
+
+    <!-- Cubo de 5 cm detenido sobre la banda (superficie z = 0.064): centro z = 0.089. -->
+    <body name="cube" pos="-0.335 0.20 0.089">
+      <freejoint name="cube_free"/>
+      <geom name="cube_geom" type="box" size="0.025 0.025 0.025" rgba="0.2 0.2 0.8 1"
+            mass="0.05" friction="1.5 0.01 0.001" condim="4"/>
+    </body>
+
+    <!-- Blanco: caja abierta de 16 x 16 cm (interior), paredes de 4 cm, sobre la mesa.
+         Su centro (x, y) debe coincidir con target_position de config/throw.yaml. -->
+    <body name="target_bin" pos="-0.90 0.20 0">
+      <geom name="bin_floor" type="box" size="0.085 0.085 0.002" pos="0 0 0.002" material="target"/>
+      <geom name="bin_wall_px" type="box" size="0.005 0.085 0.02" pos=" 0.085 0 0.02" material="target"/>
+      <geom name="bin_wall_nx" type="box" size="0.005 0.085 0.02" pos="-0.085 0 0.02" material="target"/>
+      <geom name="bin_wall_py" type="box" size="0.085 0.005 0.02" pos="0  0.085 0.02" material="target"/>
+      <geom name="bin_wall_ny" type="box" size="0.085 0.005 0.02" pos="0 -0.085 0.02" material="target"/>
+    </body>
+  </worldbody>
+</mujoco>

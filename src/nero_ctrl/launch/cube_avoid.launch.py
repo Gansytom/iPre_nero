@@ -191,7 +191,7 @@ def launch_setup(context, *args, **kwargs):
             get_package_share_directory('agx_arm_description'), 'launch',
             'bringup_nero.launch.py')),
         launch_arguments={
-            'scene': 'scene.xml',
+            'scene': 'scene_avoid.xml',
             'model_dir': find_model_dir(),
             'viewer_args': viewer_args,
             'rviz': LaunchConfiguration('rviz').perform(context),

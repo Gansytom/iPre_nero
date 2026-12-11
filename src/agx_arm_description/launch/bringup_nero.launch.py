@@ -132,7 +132,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "scene",
             default_value="scene.xml",
-            choices=["scene.xml", "scene_nero_arm.xml", "nero.xml", "nero_arm.xml"],
+            choices=["scene.xml", "scene_avoid.xml", "scene_throw.xml", "scene_nero_arm.xml", "nero.xml", "nero_arm.xml"],
             description="Escena MuJoCo a cargar (se pasa a display_mujoco.launch.py)",
         ),
         DeclareLaunchArgument(
