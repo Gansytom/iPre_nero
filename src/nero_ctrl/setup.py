@@ -27,6 +27,10 @@ setup(
 			os.path.join('share', package_name, 'config'),
 			glob('config/*.yaml'),
 		),
+		(
+			os.path.join('share', package_name, 'models'),
+			glob('models/*'),
+		),
 	],
 	install_requires=['setuptools', 'python-can'],
 	zip_safe=True,
@@ -41,6 +45,8 @@ setup(
 			'intercept_node = nero_ctrl.intercept_node:main',
 			'ultrasonic_sensor_node = nero_ctrl.ultrasonic_sensor_node:main',
 			'velocity_estimate_node = nero_ctrl.velocity_estimate_node:main',
+			'gesture_node = nero_ctrl.gesture_node:main',
+			'gesture_motion_node = nero_ctrl.gesture_motion_node:main',
 		],
 	},
 )

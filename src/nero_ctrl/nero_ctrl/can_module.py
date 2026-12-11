@@ -171,7 +171,7 @@ class CanModule(Node):
         if len(arm.name) != len(self.joint_names):
             self.get_logger().error(f'joint_goal needs {self.joint_names}, got {list(msg.name)}')
             return
-        self.get_logger().info(f"Joint goal: {list(arm.position)}")
+        self.get_logger().info(f"Joint goal: {list(arm.position)}", throttle_duration_sec=1.0)
         self.move_j_pub.publish(arm)
 
     def gripper_command_callback(self, msg):
